@@ -1,0 +1,55 @@
+import { ReadTool, WriteTool, EditTool, MultiEditTool } from './files.js';
+import { ApplyPatchTool } from './patch.js';
+import { makeBashTool, BashOutputTool, KillShellTool } from './bash.js';
+import { GlobTool, GrepTool } from './search.js';
+import { makeWebFetchTool, WebSearchTool } from './web.js';
+import { makeBrowserTool, browserToolEnabled } from './browser.js';
+import { makeReplTool } from './code.js';
+import { ProcessesTool } from './processes.js';
+import { TodoWriteTool, AskUserQuestionTool } from './interaction.js';
+import { makeTaskTool, TaskOutputTool, TaskStopTool } from './task.js';
+import { NotebookEditTool } from './notebook.js';
+import { makeSkillTool } from './skill.js';
+import { makeEffortTool } from './effort.js';
+
+// Build the full tool set for the main agent.
+export function buildTools(config, { agents, skills, mcpTools = [] }) {
+  return [
+    makeTaskTool(agents, config),
+    ...(skills?.size ? [makeSkillTool(skills)] : []),
+    TaskOutputTool,
+    TaskStopTool,
+    makeBashTool(config),
+    makeReplTool(config),
+    ProcessesTool,
+    GlobTool,
+    GrepTool,
+    ReadTool,
+    EditTool,
+    MultiEditTool,
+    ApplyPatchTool,
+    WriteTool,
+    NotebookEditTool,
+    makeWebFetchTool(config),
+    WebSearchTool,
+    ...(browserToolEnabled(config) ? [makeBrowserTool()] : []),
+    TodoWriteTool,
+    BashOutputTool,
+    KillShellTool,
+    AskUserQuestionTool,
+    makeEffortTool(config),
+    ...mcpTools,
+  ];
+}
+
+// Effort: a sub-agent shares the main agent's settings, so it must not change them.
+const NEVER_FOR_SUBAGENTS = new Set(['TaskOutput', 'TaskStop', 'TodoWrite', 'AskUserQuestion', 'Effort']);
+
+// Tools for a sub-agent. `allowTask`: it is below the nesting limit, so it may start sub-agents of its own.
+export function toolsForSubagent(allTools, def, { allowTask = false } = {}) {
+  const base = allTools.filter((t) => !NEVER_FOR_SUBAGENTS.has(t.name) && (allowTask || t.name !== 'Task'));
+  if (def.tools === '*' || !def.tools) return base;
+  const wanted = new Set(def.tools);
+  if (wanted.has('Edit')) wanted.add('MultiEdit'); // the same permission, several changes in one call
+  return base.filter((t) => wanted.has(t.name) || [...wanted].some((w) => w.startsWith('mcp__') && t.name.startsWith(w)));
+}

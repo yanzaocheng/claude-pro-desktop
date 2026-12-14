@@ -1,0 +1,84 @@
+{
+  "name": "claude-pro-desktop",
+  "productName": "Claude Pro",
+  "version": "0.1.2",
+  "description": "claude-pro 的桌面客户端（Electron）：所有操作都在窗口里完成",
+  "author": "yzc",
+  "license": "MIT",
+  "repository": "github:yanzaocheng/claude-pro-desktop",
+  "homepage": "https://7bit.fun/claude-pro#desktop",
+  "type": "module",
+  "main": "electron/main.js",
+  "private": true,
+  "engines": {
+    "node": ">=22"
+  },
+  "scripts": {
+    "start": "electron .",
+    "test": "node --test \"test/*.test.js\"",
+    "e2e": "node test/e2e/smoke.mjs && node test/e2e/chat.mjs && node test/e2e/import.mjs && node test/e2e/resume.mjs && node test/e2e/update-ui.mjs",
+    "dist": "electron-builder --win --x64 --publish never",
+    "test:updates": "node test/e2e/updates.mjs"
+  },
+  "dependencies": {
+    "@anthropic-ai/sdk": "^0.128.0",
+    "electron-updater": "6.8.11",
+    "semver": "7.8.6"
+  },
+  "devDependencies": {
+    "electron": "45.7.0",
+    "electron-builder": "26.18.0",
+    "playwright": "1.66.0"
+  },
+  "build": {
+    "appId": "fun.7bit.claude-pro-desktop",
+    "publish": {
+      "provider": "generic",
+      "url": "https://update.7bit.fun/claude-pro/",
+      "useMultipleRangeRequest": false
+    },
+    "productName": "Claude Pro",
+    "executableName": "Claude Pro",
+    "directories": {
+      "output": "dist",
+      "buildResources": "build"
+    },
+    "files": [
+      "package.json",
+      "electron/**",
+      "src/**",
+      "!src/**/*.map"
+    ],
+    "asar": false,
+    "electronLanguages": [
+      "zh-CN",
+      "en-US"
+    ],
+    "win": {
+      "target": [
+        {
+          "target": "nsis",
+          "arch": [
+            "x64"
+          ]
+        }
+      ],
+      "icon": "src/web/icon.ico"
+    },
+    "nsis": {
+      "artifactName": "Claude-Pro-Setup-${version}.${ext}",
+      "differentialPackage": true,
+      "oneClick": false,
+      "perMachine": false,
+      "allowToChangeInstallationDirectory": true,
+      "createDesktopShortcut": true,
+      "createStartMenuShortcut": true,
+      "shortcutName": "Claude Pro",
+      "deleteAppDataOnUninstall": false,
+      "installerLanguages": [
+        "zh_CN"
+      ],
+      "language": "2052"
+    }
+  }
+}

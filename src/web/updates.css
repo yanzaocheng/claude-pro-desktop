@@ -1,0 +1,36 @@
+.update-badge { margin-left: auto; flex: none; }
+.update-card {
+  margin: 16px 0 24px; border-color: var(--accent-line);
+  background: linear-gradient(110deg, var(--accent-soft), transparent 45%), var(--surface);
+  font-size: 13px; overflow-wrap: anywhere;
+}
+.update-card [hidden] { display: none; }
+.update-head, .update-versions, .update-prefs, .update-progress {
+  display: flex; flex-wrap: wrap; align-items: center; gap: 8px 20px;
+}
+.update-head { justify-content: space-between; }
+.update-head h2 { font-size: 17px; }
+.update-versions { margin-top: 8px; gap: 4px 16px; color: var(--text-2); }
+.update-versions [data-version] { color: var(--accent-text); }
+.update-progress { margin-top: 12px; font-variant-numeric: tabular-nums; gap: 6px 12px; }
+.update-progress progress { flex: 1 1 180px; min-width: 0; height: 12px; accent-color: var(--accent); }
+.update-message, .update-notes { margin-top: 12px; padding: 10px 12px; border-radius: var(--radius-sm); color: var(--text-2); background: var(--surface-2); }
+.update-message.warning { color: var(--danger); background: var(--danger-soft); }
+.update-notes div { margin-top: 3px; max-height: 10em; overflow: auto; white-space: pre-wrap; }
+.update-prefs { margin-top: 14px; border-top: 1px solid var(--line); padding-top: 12px; }
+.update-prefs label { display: inline-flex; align-items: center; gap: 8px; cursor: pointer; }
+.update-prefs input {
+  appearance: none; width: 32px; height: 18px; margin: 0; padding: 2px; border: none; border-radius: 99px;
+  background: var(--muted); cursor: pointer;
+}
+.update-prefs input::before { content: ""; display: block; width: 14px; height: 14px; border-radius: 50%; background: #fff; }
+.update-prefs input:checked { background: var(--accent); }
+.update-prefs input:checked::before { transform: translateX(14px); }
+.update-prefs input:disabled { cursor: not-allowed; opacity: .6; }
+.update-prefs input:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.update-prefs .muted { font-size: 12px; }
+@media (max-width: 540px) {
+  .update-card { padding: 14px; }
+  .update-head { gap: 12px; }
+  .update-prefs { gap: 10px 14px; }
+}

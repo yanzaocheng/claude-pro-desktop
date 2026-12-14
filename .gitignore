@@ -1,0 +1,11 @@
+node_modules/
+dist/
+out/
+.test-data/
+*.log
+.release/
+*.pfx
+*.p12
+*.dpapi
+*.private.pem
+.env*
