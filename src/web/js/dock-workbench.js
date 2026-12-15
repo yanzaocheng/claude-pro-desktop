@@ -1,7 +1,6 @@
 // A workspace in the panel (dock.js), laid out as VS Code: the file tree on the left (dock-files.js); on the right the
-// files open in the editor (dock-editor.js) under a row of their own tabs. With no file open the tree takes the whole
-// width. Where it is narrow (a narrow panel) the tree shows over the rest and goes away once a file is picked. (The
-// desktop client has no terminals: commands are the model's, through its Bash tool.)
+// editor tabs above an optional terminal panel. With neither open the tree takes the whole width.
+// Where it is narrow the tree shows over the rest and goes away once a file or terminal is picked.
 //
 // What is open (files, the tree shown or not) is said by persist() and kept by dock.js.
 
@@ -9,6 +8,7 @@ import { esc, $ } from "./util.js";
 import { explorer } from "./dock-files.js";
 import { editorPane, diffPane } from "./dock-editor.js";
 import { gitPanel } from "./dock-git.js";
+import { terminalPanel } from "./dock-terminal.js";
 import { fileIcon, CLOSE_ICON, baseOf, samePath, within, relativeTo, copyText, menuAt } from "./dock-util.js";
 
 const NARROW = 560; // px: narrower, the tree shows over the rest
@@ -56,6 +56,7 @@ export function workbench(ctx, saved = {}) {
   el.innerHTML = `<div class="wb-split" title="拖动调整宽度"></div>
     <div class="wb-main">
       <div class="wb-editors"><div class="wb-bar"><div class="wb-tabs" role="tablist"></div></div><div class="wb-body"></div></div>
+      <div class="wb-hsplit" title="拖动调整终端高度，双击重置"></div>
     </div>`;
   // the editor's tabs: files {id, path, title, pane (made when first shown), dirty}, and changes opened from 源代码管理
   // (`diff`: {rel, staged}; not kept for the next visit)
@@ -83,23 +84,34 @@ export function workbench(ctx, saved = {}) {
   const gitH = Number(store.get("cpDockGitHeight")) || 0;
   if (gitH) el.style.setProperty("--wb-git", `${gitH}px`);
   const main = $(".wb-main", el), tabsEl = $(".wb-tabs", el), body = $(".wb-body", el);
+  const panel = terminalPanel(ctx.cwd, () => {
+    treeOver = false;
+    update();
+    if (!panel.open) { if (active) active.pane?.focus(); else ex.focus(); }
+  });
+  main.append(panel.el);
+  const panelH = Number(store.get("cpDockPanelHeight")) || 0;
+  if (panelH) main.style.setProperty("--wb-panel", `${panelH}px`);
   const narrow = () => el.clientWidth > 0 && el.clientWidth < NARROW;
   const treeW = Number(store.get("cpDockTreeWidth")) || 0;
   if (treeW) el.style.setProperty("--wb-tree", `${treeW}px`);
   const fileOf = (p) => files.find((f) => !f.diff && samePath(f.path, p));
   const anyDirty = () => files.some((f) => f.dirty);
   const hasFiles = () => files.length > 0;
-  const treeShown = () => !hasFiles() || (narrow() ? treeOver : !hideTree);
+  const hasContent = () => hasFiles() || panel.open;
+  const treeShown = () => !hasContent() || (narrow() ? treeOver : !hideTree);
   // the tree asked for: beside, or over the rest where narrow
   const showTree = () => { if (narrow()) treeOver = true; else if (hideTree) { hideTree = false; ctx.save(); } };
 
   // what is shown follows the state: the classes, and which panes are told they are on
   function update() {
     el.classList.toggle("has-files", hasFiles());
+    el.classList.toggle("has-panel", panel.open);
+    el.classList.toggle("panel-max", panel.maximized);
     el.classList.toggle("tree-hidden", !treeShown());
     setOn(ex, shown && treeShown());
     setOn(gp, shown && treeShown());
-    for (const f of files) setOn(f.pane, shown && f === active);
+    for (const f of files) setOn(f.pane, shown && !panel.maximized && f === active);
     ctx.changed();
   }
 
@@ -123,6 +135,7 @@ export function workbench(ctx, saved = {}) {
     return f.pane;
   }
   function show(f, { focus = true } = {}) {
+    panel.restore();
     if (active && active !== f && active.pane) active.pane.el.hidden = true;
     active = f;
     paneOf(f).el.hidden = false;
@@ -223,14 +236,22 @@ export function workbench(ctx, saved = {}) {
   // (the tree beside or over the rest, as the width goes across NARROW)
   let wasNarrow = null;
   new ResizeObserver(() => { const n = narrow(); if (n !== wasNarrow) { wasNarrow = n; treeOver = false; update(); } }).observe(el);
-  // ---- the dividers: the tree's width, the height of 源代码管理 (kept for every workspace)
+  // ---- the dividers: tree width, terminal and source control heights
   {
     let w = 0;
     dragger($(".wb-split", el), (x) => {
-      w = Math.round(Math.max(150, Math.min(el.clientWidth - 220, x - el.getBoundingClientRect().left)));
+      w = Math.round(Math.max(150, Math.min(el.clientWidth - 280, x - el.getBoundingClientRect().left)));
       el.style.setProperty("--wb-tree", `${w}px`);
     }, () => { if (w) store.set("cpDockTreeWidth", String(w)); });
     $(".wb-split", el).addEventListener("dblclick", () => { el.style.removeProperty("--wb-tree"); store.set("cpDockTreeWidth", null); });
+    const split = $(".wb-hsplit", el);
+    let h = 0;
+    dragger(split, (_, y) => {
+      const r = main.getBoundingClientRect();
+      h = Math.round(Math.max(120, Math.min(r.height - 120, r.bottom - y)));
+      main.style.setProperty("--wb-panel", `${h}px`);
+    }, () => { if (h) store.set("cpDockPanelHeight", String(h)); });
+    split.addEventListener("dblclick", () => { main.style.removeProperty("--wb-panel"); store.set("cpDockPanelHeight", null); });
     let g = 0;
     dragger(gsplit, (x, y) => {
       const r = side.getBoundingClientRect();
@@ -251,9 +272,16 @@ export function workbench(ctx, saved = {}) {
     // the panel shown, with this workspace in it, or not
     setShown(on) { shown = on; update(); },
     // for the panel's header: whether the tree shows, and whether it can be hidden
-    state: () => ({ tree: treeShown(), treeToggle: hasFiles(), panel: false }),
+    state: () => ({ tree: treeShown(), treeToggle: hasContent(), panel: panel.open }),
+    toggleTerminal() { if (panel.open) panel.hide(); else panel.show(); },
+    terminalKey(create, wasOpen) {
+      if (create) panel.create();
+      else if (wasOpen && panel.open && panel.focused) panel.hide();
+      else panel.show();
+    },
     openFile,
     focus() {
+      if (panel.open && !(narrow() && treeShown())) return panel.focus();
       if (active && !(narrow() && treeShown())) active.pane?.focus?.(); else ex.focus();
     },
     focusSearch() {
@@ -265,11 +293,11 @@ export function workbench(ctx, saved = {}) {
       ex.focus();
     },
     toggleTree() {
-      if (!hasFiles()) return;
+      if (!hasContent()) return;
       if (narrow()) treeOver = !treeOver; else hideTree = !hideTree;
       update();
       ctx.save();
-      if (treeShown()) ex.focus(); else active?.pane?.focus?.();
+      if (treeShown()) ex.focus(); else if (panel.open) panel.focus(); else active?.pane?.focus?.();
     },
     persist: () => ({
       v: 2, open: files.filter((f) => !f.diff).map((f) => f.path), active: active && !active.diff ? active.path : null,

@@ -1,4 +1,5 @@
 // Run Electron with its own cache, two genuine NSIS packages, an ephemeral test key and a loopback-only origin.
+// With --origin only the fixture manifest is local. Download assets from a configured self-hosted origin.
 // This exercises the production download code but never invokes either installer.
 import assert from 'node:assert/strict';
 import { generateKeyPairSync, sign } from 'node:crypto';
@@ -16,6 +17,7 @@ const previous = process.env.CPD_PREVIOUS_INSTALLER || path.join(root, 'dist', '
 const installer = process.env.CPD_NEW_INSTALLER || path.join(root, 'dist', setupName('0.1.2'));
 const oldVersion = /(\d+\.\d+\.\d+)\.exe$/i.exec(previous)[1];
 const version = /(\d+\.\d+\.\d+)\.exe$/i.exec(installer)[1];
+const online = process.argv.includes('--origin');
 
 async function exercise(app, net) {
   const lib = (await import('electron-updater')).default;
@@ -24,8 +26,10 @@ async function exercise(app, net) {
   app.setPath('userData', tmp);
   await app.whenReady();
   const data = fs.statSync(installer);
+  const source = online ? process.env.CPD_ASSET_URL : '';
+  if (online) assert.ok(source?.startsWith('https://') && source.endsWith('/'), 'Set CPD_ASSET_URL first');
   const feed = { target: product, version, releaseDate: new Date().toISOString(), releaseNotes: '升级测试',
-    files: [{ url: setupName(version), sha512: await hashFile(installer), size: data.size }] };
+    files: [{ url: source + setupName(version), sha512: await hashFile(installer), size: data.size }] };
   const pair = generateKeyPairSync('ed25519');
   feed.signature = sign(null, payload(feed), pair.privateKey).toString('base64');
   const name = '/' + setupName(version);
@@ -54,11 +58,13 @@ async function exercise(app, net) {
   await once(server, 'listening');
   const url = `http://127.0.0.1:${server.address().port}/`;
   try {
-    for (mode of ['invalid', 'delta', 'fallback']) {
+    for (mode of online ? ['origin'] : ['invalid', 'delta', 'fallback']) {
       full = ranges = bytes = 0;
       const cache = path.join(tmp, mode);
       fs.mkdirSync(cache);
       fs.copyFileSync(previous, path.join(cache, 'installer.exe'));
+      // v0.1.1 predates the update channel. Supply its original index as the local cached old map.
+      if (online) fs.copyFileSync(previous + '.blockmap', path.join(cache, 'current.blockmap'));
       const updater = makeUpdater(lib, net.fetch.bind(net), url, pair.publicKey);
       const appAdapter = updater.app;
       const config = path.join(cache, 'app-update.yml');
@@ -70,10 +76,30 @@ async function exercise(app, net) {
       // Use the updater's own SemVer class, not the different version from the application.
       updater.currentVersion = new updater.currentVersion.constructor(oldVersion);
       updater.forceDevUpdateConfig = true;
-      updater.on('error', error => { if (mode !== 'invalid') console.error(error.message); });
+      updater.on('error', error => { if (mode !== 'invalid') console.error(online ? error.code : error.message); });
       let progress = 0;
+      let actualBytes = 0;
       const manager = new UpdateManager({ updater, version: oldVersion,
-        preferences: path.join(tmp, 'prefs.json'), publish: state => { if (state.progress > 0 && state.phase === 'downloading') progress++; } });
+        preferences: path.join(tmp, 'prefs.json'), publish: state => {
+          if (state.progress > 0 && state.phase === 'downloading') {
+            progress++;
+            actualBytes = Math.max(actualBytes, state.transferred);
+          }
+        } });
+      if (online) {
+        let fellBack = false;
+        updater.logger = {
+          debug() {}, info() {}, warn() {},
+          error(message) { if (message.includes('fallback to full download')) fellBack = true; },
+        };
+        await manager.check();
+        assert.equal(manager.state.phase, 'ready', manager.state.message);
+        assert.ok(updater.installerPath.startsWith(cache + path.sep));
+        assert.equal(await hashFile(updater.installerPath), feed.files[0].sha512);
+        assert.ok(!fellBack && actualBytes > 0 && actualBytes < data.size, `差分回退或没有进度：${actualBytes} / ${data.size}`);
+        console.log(`PASS origin delta ${oldVersion} -> ${version}: ${actualBytes}/${data.size} bytes, ${progress} progress events, SHA-512 OK`);
+        continue;
+      }
       await manager.check();
       if (mode === 'invalid') {
         assert.equal(manager.state.phase, 'error');
@@ -101,7 +127,7 @@ if (process.versions.electron) {
   for (const f of [previous, installer]) for (const suffix of ['', '.blockmap']) fs.accessSync(f + suffix);
   const tmp = fs.mkdtempSync(path.join(base, 'updater-'));
   const electron = (await import('electron')).default;
-  const child = spawn(electron, [`--user-data-dir=${tmp}`, import.meta.filename], {
+  const child = spawn(electron, [`--user-data-dir=${tmp}`, import.meta.filename, ...(online ? ['--origin'] : [])], {
     stdio: 'inherit', env: { ...process.env, CPD_USER_DATA: tmp, CLAUDE_PRO_CONFIG_DIR: tmp, CLAUDE_PRO_IMPORT_FROM: tmp },
   });
   const [code] = await once(child, 'exit');

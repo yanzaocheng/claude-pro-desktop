@@ -2,6 +2,7 @@
 // serialized JSONL crosses the thread boundary. At most one batch in flight and one forming;
 // count both against the budget so a slow disk cannot grow the worker's message queue.
 import { Worker } from 'node:worker_threads';
+import { onDisk } from '../utils/on-disk.js';
 
 const MAX_BYTES = 4 * 1024 * 1024;
 const MAX_RECORDS = 16_384;
@@ -34,7 +35,7 @@ export function flushTrace(written) {
 
 function getWorker() {
   if (!worker) {
-    worker = new Worker(new URL('./trace-worker.js', import.meta.url), { execArgv: [] });
+    worker = new Worker(onDisk(new URL('./trace-worker.js', import.meta.url)), { execArgv: [] });
     worker.on('message', complete);
     worker.on('error', () => {}); // followed by exit; never replay a possibly partially written batch
     worker.on('exit', () => {

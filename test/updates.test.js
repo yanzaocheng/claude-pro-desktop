@@ -57,11 +57,11 @@ async function fixture(t) {
   });
   const history = [];
   const config = { updater, preferences: path.join(dir, 'prefs.json'), version: '0.1.2', publish: s => history.push(s),
-    confirm: async () => true, lock: async () => ({ ok: true, valid: () => true, release() {} }) };
+    lock: async () => ({ ok: true, valid: () => true, release() {} }) };
   return { updater, config, history, manager: new UpdateManager(config) };
 }
 
-test('preferences survive restart; confirmation and idle guard precede explicit installation', async t => {
+test('preferences survive restart; one explicit click installs only after the idle guard', async t => {
   const { updater, config, manager, history } = await fixture(t);
   manager.configure({ autoCheck: false, autoDownload: false, phase: 'ready', url: 'ignored' });
   const again = new UpdateManager(config);
@@ -77,10 +77,6 @@ test('preferences survive restart; confirmation and idle guard precede explicit 
   assert.ok(history.some(x => x.progress === 30));
   assert.equal(manager.state.phase, 'ready');
   assert.equal(updater.installs, 0);
-  manager.confirm = async () => false;
-  await manager.install();
-  assert.equal(updater.installs, 0);
-  manager.confirm = config.confirm;
   manager.lock = async () => ({ ok: false, message: '有任务' });
   await manager.install();
   assert.equal(manager.state.phase, 'ready');
@@ -88,6 +84,24 @@ test('preferences survive restart; confirmation and idle guard precede explicit 
   assert.equal(updater.installs, 0);
   manager.lock = config.lock;
   await Promise.all([manager.install(), manager.install()]);
+  assert.equal(updater.installs, 1);
+});
+
+test('automatic check downloads in the background but never restarts by itself', async t => {
+  const { updater, manager } = await fixture(t);
+  t.mock.timers.enable({ apis: ['setInterval', 'setTimeout'] });
+  const ready = Promise.withResolvers();
+  manager.publish = s => { if (s.phase === 'ready') ready.resolve(); };
+  manager.start();
+  t.after(() => manager.stop());
+  t.mock.timers.tick(5000);
+  await ready.promise;
+  assert.equal(updater.checks, 1);
+  assert.equal(updater.downloads, 1);
+  t.mock.timers.tick(60 * 60 * 1000);
+  assert.equal(updater.checks, 1);
+  assert.equal(updater.installs, 0);
+  await manager.install();
   assert.equal(updater.installs, 1);
 });
 

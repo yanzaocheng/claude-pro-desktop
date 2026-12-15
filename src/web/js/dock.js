@@ -26,15 +26,22 @@ const state = {
 };
 
 const TREE_ICON = '<svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="2.5"/><path d="M9 4v16"/></svg>';
+const TERMINAL_ICON = '<svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="2.5" y="4" width="19" height="16" rx="2.5"/><path d="m6.5 9 3.5 3-3.5 3M13 15h4"/></svg>';
 const CLOSE = '<svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" aria-hidden="true"><path d="m7 7 10 10M17 7 7 17"/></svg>';
 export const DOCK_ICON = '<svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="3"/><path d="M14.5 4v16"/></svg>';
-// the button of a view's header that shows and hides the panel
-export const dockButton = () => `<button type="button" class="icon-btn dock-toggle" data-dock-toggle title="文件（Ctrl+P 查找文件）" aria-label="文件" aria-pressed="${state.open && Boolean(state.space)}">${DOCK_ICON}</button>`;
+const canUseTerminal = window.cpd?.platform === "win32" && Boolean(window.cpd.openProjectTerminal);
+// When the dock is closed the conversation header is a direct way into the terminal.
+export const dockButton = () => (canUseTerminal ? `<button type="button" class="icon-btn" data-show-terminal title="打开终端（Ctrl+\`）" aria-label="打开终端" ${state.space ? "" : "disabled"}>${TERMINAL_ICON}</button>` : "")
+  + `<button type="button" class="icon-btn dock-toggle" data-dock-toggle title="文件（Ctrl+P 查找文件）" aria-label="文件" aria-pressed="${state.open && Boolean(state.space)}">${DOCK_ICON}</button>`;
 
 root.innerHTML = `<div class="dock-resize" title="拖动调整宽度"></div>
-  <div class="dock-head"><span class="dock-title"></span><button type="button" class="icon-btn" data-h="tree" title="显示 / 隐藏文件列表" aria-label="文件列表">${TREE_ICON}</button><button type="button" class="icon-btn" data-h="close" title="收起面板" aria-label="收起面板">${CLOSE}</button></div>
+  <div class="dock-head"><span class="dock-title"></span>
+    <button type="button" class="icon-btn" data-h="tree" title="显示 / 隐藏文件列表" aria-label="文件列表">${TREE_ICON}</button>
+    <button type="button" class="icon-btn" data-h="terminal" aria-label="终端" aria-keyshortcuts="Control+\`" hidden>${TERMINAL_ICON}</button>
+    <button type="button" class="icon-btn" data-h="close" title="收起面板" aria-label="收起面板">${CLOSE}</button></div>
   <div class="dock-body"></div>`;
 const body = $(".dock-body", root);
+const terminal = $("[data-h=terminal]", root);
 
 // ---------------------------------------------------------------- layout
 
@@ -49,6 +56,7 @@ function layout() {
   const shown = Boolean(state.open && state.space);
   app.classList.toggle("dock-open", shown);
   for (const b of $$("[data-dock-toggle]")) { b.setAttribute("aria-pressed", String(shown)); b.disabled = !state.space; }
+  for (const b of $$("[data-show-terminal]")) b.disabled = !state.space;
   applyWidth();
 }
 addEventListener("resize", applyWidth);
@@ -84,7 +92,10 @@ function paintHead() {
   const title = $(".dock-title", root);
   title.textContent = s?.cwd || "";
   title.title = s?.cwd || "";
+  terminal.hidden = !s || !canUseTerminal;
   const st = s?.wb?.state() || {};
+  terminal.title = s ? `${st.panel ? "隐藏终端" : "显示终端"}（Ctrl+\`）\n${s.cwd}` : "";
+  terminal.setAttribute("aria-pressed", String(Boolean(st.panel)));
   const tree = $("[data-h=tree]", root);
   tree.setAttribute("aria-pressed", String(Boolean(st.tree)));
   tree.disabled = !st.treeToggle;
@@ -94,8 +105,12 @@ $(".dock-head", root).addEventListener("click", (e) => {
   const wb = state.space?.wb;
   if (h === "close") toggleDock(false);
   else if (h === "tree") wb?.toggleTree();
+  else if (h === "terminal" && e.isTrusted && !terminal.hidden) wb?.toggleTerminal();
 });
-document.addEventListener("click", (e) => { if (e.target.closest("[data-dock-toggle]")) toggleDock(); });
+document.addEventListener("click", (e) => {
+  if (e.target.closest("[data-dock-toggle]")) toggleDock();
+  else if (e.isTrusted && e.target.closest("[data-show-terminal]") && !terminal.hidden) showTerminal();
+});
 
 // ---------------------------------------------------------------- workspaces
 
@@ -169,10 +184,20 @@ export function openFile(path) {
   ready()?.wb.openFile(path);
 }
 
-// Ctrl+P: the files (finding by name), as in VS Code. Taken before the editor sees it.
+function showTerminal(create = false) {
+  const wasOpen = state.open;
+  const wb = ready()?.wb;
+  if (wb) wb.terminalKey(create, wasOpen);
+}
+
+// Workbench shortcuts, taken before the editor or terminal sees them.
 document.addEventListener("keydown", (e) => {
   if (!(e.ctrlKey || e.metaKey) || e.altKey || !state.space || $(".modal-back")) return;
-  if (!e.shiftKey && e.key.toLowerCase() === "p") {
+  if (e.ctrlKey && e.code === "Backquote" && !terminal.hidden && e.isTrusted) {
+    e.preventDefault();
+    e.stopPropagation();
+    if (!e.repeat) showTerminal(e.shiftKey);
+  } else if (!e.shiftKey && e.key.toLowerCase() === "p") {
     e.preventDefault();
     e.stopPropagation();
     openFilesTab({ focusSearch: true });

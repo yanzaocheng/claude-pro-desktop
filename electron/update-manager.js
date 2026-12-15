@@ -10,11 +10,10 @@ function explain(e) {
 }
 
 export class UpdateManager {
-  constructor({ updater, version, preferences, publish, confirm, lock, disabled = '' }) {
+  constructor({ updater, version, preferences, publish, lock, disabled = '' }) {
     this.updater = updater;
     this.preferences = preferences;
     this.publish = publish;
-    this.confirm = confirm;
     this.lock = lock;
     this.state = {
       current: version, version: null, phase: disabled ? 'disabled' : 'idle', notes: '', message: disabled,
@@ -28,7 +27,7 @@ export class UpdateManager {
       if (e.code !== 'ENOENT') this.state.autoCheck = this.state.autoDownload = false;
     }
     if (disabled) return;
-    // Installation is exclusively initiated by the button and native confirmation, not an app exit.
+    // Only the explicit restart button initiates installation, never a normal quit.
     Object.assign(updater, {
       autoDownload: false, autoInstallOnAppQuit: false, allowDowngrade: false,
       allowPrerelease: false, disableWebInstaller: true, disableDifferentialDownload: false, logger: null,
@@ -66,8 +65,8 @@ export class UpdateManager {
     const tick = () => {
       if (this.state.autoCheck && ['idle', 'current', 'error', 'available'].includes(this.state.phase)) void this.check(true);
     };
-    this.first = setTimeout(tick, 15000);
-    this.timer = setInterval(tick, 6 * 60 * 60 * 1000);
+    this.first = setTimeout(tick, 5000);
+    this.timer = setInterval(tick, 60 * 60 * 1000);
     this.first.unref();
     this.timer.unref();
   }
@@ -116,7 +115,6 @@ export class UpdateManager {
     if (this.state.phase !== 'ready') return this.state;
     this.set({ phase: 'installing', message: '' });
     try {
-      if (!await this.confirm(this.info.version)) return this.set({ phase: 'ready' });
       const gate = await this.lock();
       if (!gate.ok) return this.set({ phase: 'ready', message: gate.message || '任务尚未结束，请稍后再试。' });
       this.unlock = gate.release;

@@ -6,7 +6,6 @@ import { app, BrowserWindow, Menu, Notification, dialog, ipcMain, protocol, shel
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { wireUpdates } from './updates.js';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const WEB = path.join(ROOT, 'src', 'web');
@@ -26,7 +25,25 @@ let win = null;
 let quitting = false;
 let updates;
 
-if (!app.requestSingleInstanceLock()) app.quit();
+// This entry has no imports from the application or node_modules. A shortcut can become
+// usable before NSIS finishes copying the rest of resources/app.
+function installerActive() {
+  if (DEV || process.platform !== 'win32' || !process.env.LOCALAPPDATA) return false;
+  const file = path.join(process.env.LOCALAPPDATA, 'claude-pro-desktop-updater', 'installing.pid');
+  try {
+    const stat = fs.lstatSync(file);
+    if (!stat.isFile() || stat.size > 12 || Date.now() - stat.mtimeMs > 15 * 60_000) return false;
+    const pid = fs.readFileSync(file, 'ascii').trim();
+    if (!/^[1-9]\d{0,9}$/.test(pid)) return false;
+    process.kill(Number(pid), 0); // existence check only; never send a signal
+    return true;
+  } catch (error) {
+    return error.code === 'EPERM'; // elevated installer; a stale PID (ESRCH) must not prevent recovery
+  }
+}
+
+const primary = !installerActive() && app.requestSingleInstanceLock();
+if (!primary) app.quit();
 app.on('second-instance', () => {
   if (!win) return;
   if (win.isMinimized()) win.restore();
@@ -49,7 +66,9 @@ function startKernel() {
   const env = { ...process.env, CLAUDE_PRO_CONFIG_DIR: dataDir(), CLAUDE_PRO_DESKTOP: '1', FORCE_COLOR: '1' };
   delete env.NO_COLOR;
   delete env.ELECTRON_RUN_AS_NODE;
-  const child = utilityProcess.fork(path.join(ROOT, 'electron', 'kernel.cjs'), [], { serviceName: 'Claude Pro Kernel', stdio: 'pipe', env, cwd: ROOT });
+  // Windows cannot use the virtual app.asar directory as a process working directory.
+  const cwd = app.isPackaged ? process.resourcesPath : ROOT;
+  const child = utilityProcess.fork(path.join(ROOT, 'electron', 'kernel.cjs'), [], { serviceName: 'Claude Pro Kernel', stdio: 'pipe', env, cwd });
   kernel = child;
   const log = fs.createWriteStream(path.join(logDir(), 'kernel.log'), { flags: 'a' });
   log.write(`\n--- ${new Date().toISOString()} kernel starting\n`);
@@ -166,11 +185,48 @@ function createWindow() {
   win.webContents.on('before-input-event', (event, input) => {
     if (input.type !== 'keyDown') return;
     if (input.key === 'F12' || (input.control && input.shift && input.key.toUpperCase() === 'I')) { win.webContents.toggleDevTools(); event.preventDefault(); }
-    if (input.key === 'F5' || (input.control && input.key.toLowerCase() === 'r' && !input.shift)) { win.webContents.reload(); event.preventDefault(); }
   });
-  win.on('closed', () => { win = null; });
+  // Hash navigation switches workspaces in the same page; only a new document
+  // (including a reload), crash or window close loses the ports.
+  win.webContents.on('did-navigate', closeTerminals);
+  win.webContents.on('render-process-gone', closeTerminals);
+  win.on('closed', () => { closeTerminals(); win = null; });
   win.loadURL(`${ORIGIN}/`);
 }
+
+const terminals = new Set();
+function closeTerminals() {
+  for (const session of terminals) session.close();
+}
+ipcMain.on('cpd:project-terminal', async (event, { cwd, cols, rows } = {}) => {
+  const [port] = event.ports;
+  if (!port) return;
+  const session = {
+    port, closed: false,
+    close(message) {
+      if (this.closed) return;
+      this.closed = true;
+      terminals.delete(this);
+      if (message) port.postMessage(message);
+      port.close();
+      this.worker?.kill();
+    },
+  };
+  const fail = error => session.close({ type: 'error', error });
+  if (quitting || event.sender !== win?.webContents || event.senderFrame !== event.sender.mainFrame ||
+      event.senderFrame?.url.split('#')[0] !== `${ORIGIN}/`) {
+    return fail('暂时无法打开终端。');
+  }
+  if (terminals.size >= 12) return fail('最多同时运行 12 个终端，请先结束一个终端。');
+  terminals.add(session);
+  port.once('close', () => session.close());
+  try {
+    const current = await event.sender.executeJavaScript('import("/js/dock.js").then(m => m.dockWorkspace())');
+    if (!cwd || current !== cwd) return fail('当前工作区已切换，请重新打开终端。');
+    const { connectTerminal } = await import('./project-terminal.js');
+    await connectTerminal(utilityProcess, session, cwd, cols, rows).catch(error => fail(error.message));
+  } catch { fail('无法打开项目终端，请重试。'); }
+});
 
 ipcMain.handle('cpd:pick-folder', async (event, { title, defaultPath } = {}) => {
   const owner = BrowserWindow.fromWebContents(event.sender);
@@ -187,10 +243,33 @@ ipcMain.handle('cpd:reveal', (event, p) => { if (p && path.isAbsolute(p)) shell.
 ipcMain.handle('cpd:open-external', (event, url) => { if (/^https?:\/\//i.test(url)) return shell.openExternal(url); });
 ipcMain.handle('cpd:app-info', () => ({ version: app.getVersion(), dataDir: dataDir(), logDir: logDir(), electron: process.versions.electron }));
 
-app.whenReady().then(() => {
+async function setupUpdates() {
+  try {
+    const { wireUpdates } = await import('./updates.js');
+    return wireUpdates({ getWindow: () => win, getKernel: () => quitting ? null : kernel });
+  } catch (error) {
+    // Never run an unverified update or disable signature checks to recover from a damaged install.
+    const state = {
+      current: app.getVersion(), phase: 'disabled', version: null, notes: '', progress: 0, transferred: 0,
+      total: 0, lastChecked: 0, autoCheck: false, autoDownload: false, needsRepair: true,
+      message: '更新组件未能加载。请等安装完成后重新打开；若仍提示，请用官网完整安装包覆盖安装，不必卸载。',
+    };
+    ipcMain.handle('cpd:update', () => state);
+    try {
+      fs.mkdirSync(logDir(), { recursive: true });
+      const code = /^[A-Z_]{2,60}$/.test(error?.code) ? error.code : 'UNAVAILABLE';
+      fs.appendFileSync(path.join(logDir(), 'kernel.log'), `\n${new Date().toISOString()} updater unavailable: ${code}\n`);
+    } catch { /* logging must not prevent startup */ }
+    return null;
+  }
+}
+
+app.whenReady().then(async () => {
+  if (!primary || quitting) return;
   Menu.setApplicationMenu(null);
   protocol.handle('app', handleApp);
-  updates = wireUpdates({ getWindow: () => win, getKernel: () => quitting ? null : kernel });
+  updates = await setupUpdates();
+  if (quitting) { updates?.stop(); return; }
   startKernel();
   createWindow();
 });
@@ -198,6 +277,7 @@ app.whenReady().then(() => {
 app.on('window-all-closed', () => app.quit());
 app.on('before-quit', () => {
   quitting = true;
+  closeTerminals();
   updates?.stop();
   if (kernel) {
     const k = kernel;

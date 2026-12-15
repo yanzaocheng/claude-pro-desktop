@@ -1,7 +1,7 @@
 {
   "name": "claude-pro-desktop",
   "productName": "Claude Pro",
-  "version": "0.1.2",
+  "version": "0.1.6",
   "description": "claude-pro 的桌面客户端（Electron）：所有操作都在窗口里完成",
   "author": "yzc",
   "license": "MIT",
@@ -16,16 +16,18 @@
   "scripts": {
     "start": "electron .",
     "test": "node --test \"test/*.test.js\"",
-    "e2e": "node test/e2e/smoke.mjs && node test/e2e/chat.mjs && node test/e2e/import.mjs && node test/e2e/resume.mjs && node test/e2e/update-ui.mjs",
+    "e2e": "node test/e2e/smoke.mjs && node test/e2e/chat.mjs && node test/e2e/import.mjs && node test/e2e/resume.mjs && node test/e2e/update-ui.mjs && node test/e2e/project-terminal.mjs",
     "dist": "electron-builder --win --x64 --publish never",
     "test:updates": "node test/e2e/updates.mjs"
   },
   "dependencies": {
     "@anthropic-ai/sdk": "^0.128.0",
+    "@lydell/node-pty": "1.2.0-beta.18",
     "electron-updater": "6.8.11",
     "semver": "7.8.6"
   },
   "devDependencies": {
+    "@electron/asar": "3.4.1",
     "electron": "45.7.0",
     "electron-builder": "26.18.0",
     "playwright": "1.66.0"
@@ -47,9 +49,22 @@
       "package.json",
       "electron/**",
       "src/**",
-      "!src/**/*.map"
+      "!src/**/*.map",
+      "!node_modules/@lydell/**/*.pdb"
     ],
-    "asar": false,
+    "asar": true,
+    "asarUnpack": [
+      "package.json",
+      "electron/terminal-pty.cjs",
+      "node_modules/@lydell/node-pty*/**/*",
+      "src/config.js",
+      "src/browser/*.js",
+      "src/utils/*.js",
+      "src/core/cache.js",
+      "src/core/trace-worker.js",
+      "src/providers/providers.js",
+      "src/web/desktop-drop.ps1"
+    ],
     "electronLanguages": [
       "zh-CN",
       "en-US"
@@ -66,6 +81,7 @@
       "icon": "src/web/icon.ico"
     },
     "nsis": {
+      "include": "build/installer.nsh",
       "artifactName": "Claude-Pro-Setup-${version}.${ext}",
       "differentialPackage": true,
       "oneClick": false,

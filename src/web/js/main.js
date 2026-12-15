@@ -6,7 +6,7 @@ import { modal } from "./dialogs.js";
 import { view, mobileLayout, app } from "./view.js";
 import { route } from "./router.js";
 import { loadWorkspace, watchWorkspace, workspaceLive, wireSidebar } from "./workspace.js";
-import { initUpdates } from "./updates.js";
+import { closeUpdatePopover, initUpdates } from "./updates.js";
 
 const theme = localStorage.getItem("cpTheme") || (matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light");
 document.documentElement.dataset.theme = theme;
@@ -38,7 +38,7 @@ export function setDrawer(open, { focus = false } = {}) {
   drawer.inert = mobile && !open;
   main.inert = open;
   if (open && focus) $("#drawerClose")?.focus({ preventScroll: true });
-  if (!open) showUserMenu(false);
+  if (!open) { showUserMenu(false); closeUpdatePopover(); }
 }
 app.setDrawer = setDrawer;
 const toggleDrawer = () => {
@@ -60,6 +60,7 @@ window.visualViewport?.addEventListener("resize", syncVisualHeight);
 // 收起侧栏 (desktop): its button, the rail's, Ctrl+B (⌘B); kept for the next visits
 const sideCollapsed = () => $(".app").classList.contains("side-collapsed");
 function setSideHidden(hidden, { focus = false } = {}) {
+  if (hidden) closeUpdatePopover();
   view.closeMenu?.();
   showUserMenu(false);
   $("#tip")?.classList.add("hidden");

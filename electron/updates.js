@@ -1,4 +1,4 @@
-import { app, dialog, ipcMain, net } from 'electron';
+import { app, ipcMain, net } from 'electron';
 import updaterLib from 'electron-updater';
 import path from 'node:path';
 import { makeUpdater } from './update-feed.js';
@@ -61,16 +61,6 @@ export function wireUpdates({ getWindow, getKernel }) {
     publish(state) {
       const window = getWindow();
       if (window && !window.isDestroyed()) window.webContents.send('cpd:update-state', state);
-    },
-    async confirm(version) {
-      const window = getWindow();
-      if (!window) return false;
-      const { response } = await dialog.showMessageBox(window, {
-        type: 'question', title: 'Claude Pro 更新', message: `重启并安装 ${version}？`,
-        detail: '请先保存文件及草稿。若仍有任务在运行，客户端会留在当前版本。',
-        buttons: ['稍后', '重启更新'], defaultId: 0, cancelId: 0, noLink: true,
-      });
-      return response === 1;
     },
     lock: () => lockForUpdate(getWindow, getKernel),
   });

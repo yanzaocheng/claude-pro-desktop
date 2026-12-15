@@ -1,10 +1,64 @@
 .update-badge { margin-left: auto; flex: none; }
+
+/* Make room for a separate restart target without moving the drawer toggle. */
+.brand:has(#versionUpdates:enabled) { gap: 5px; }
+.brand:has(#restartUpdate:not([hidden])) { gap: 4px; padding-inline: 2px 0; }
+.brand:has(#restartUpdate:not([hidden])) .version-signal { display: none; }
+#restartUpdate {
+  flex: none; min-height: 28px; padding: 3px 7px; border: 0; border-radius: 7px;
+  font: inherit; font-size: 12px; font-weight: 650; white-space: nowrap; cursor: pointer;
+  background: var(--ok); color: var(--surface); box-shadow: var(--shadow-sm);
+}
+#restartUpdate:enabled:hover { background: color-mix(in srgb, var(--ok) 86%, var(--text)); }
+#restartUpdate:disabled { opacity: .6; cursor: wait; }
+#versionUpdates {
+  anchor-name: --version; min-width: 0; padding: 0; border: 0; background: none;
+  color: var(--muted); font: inherit; border-radius: 8px;
+}
+#versionUpdates:enabled { min-height: 28px; padding: 2px 3px; cursor: pointer; }
+#versionUpdates:enabled .brand-ver { color: var(--text-2); font-size: 12px; font-weight: 500; overflow: hidden; text-overflow: ellipsis; }
+#versionUpdates:enabled:hover, #versionUpdates[aria-expanded=true] { background: var(--hover); }
+.version-signal {
+  display: inline-flex; align-items: center; justify-content: center; flex: none; border-radius: 6px;
+  font-size: 11.5px; font-weight: 650; line-height: 21px; font-variant-numeric: tabular-nums;
+}
+#versionUpdates:disabled .version-signal, .version-signal svg:has([d=""]) { display: none; }
+:where([data-signal]:not([data-signal=idle], [data-signal=current])) .version-signal {
+  padding: 0 5px; gap: 2px; color: var(--surface); background: var(--accent-text);
+}
+[data-signal=error] .version-signal { background: var(--danger); }
+[data-signal=current] .version-signal { color: var(--ok); }
+[data-signal=downloading] .version-signal { min-width: 43px; }
+/* The rail and mobile menu are still just drawer controls; don't overlay a second button on chat. */
+.app:has([data-signal=available], #restartUpdate:not([hidden]), [data-signal=error], [data-signal=downloading]) :is(#sideShow, #menuBtn)::after {
+  content: ""; position: absolute; top: 4px; left: 28px; width: 7px; height: 7px;
+  background: var(--accent); border-radius: 50%; box-shadow: 0 0 0 2px var(--surface);
+}
+
+.update-popover {
+  position: fixed; position-anchor: --version; inset: auto; margin: 0; padding: 16px;
+  top: calc(anchor(bottom) + 8px); left: clamp(12px, anchor(center) - 174px, 100vw - 360px);
+  width: min(348px, 100vw - 24px); max-height: calc(100dvh - 76px - env(safe-area-inset-top));
+  overflow: auto; overscroll-behavior: contain; overflow-wrap: anywhere;
+  color: var(--text); background: var(--surface); font-size: 13px;
+  border: 1px solid var(--line-strong); border-radius: 15px; box-shadow: var(--shadow-lg);
+}
+.update-popover .update-head { gap: 6px; flex-wrap: nowrap; }
+.update-popover .icon-btn { margin: -4px -5px -4px 0; }
+.update-popover .update-product { display: none; }
+.update-popover [data-checked] { flex-basis: 100%; font-size: 12px; }
+.update-popover [data-checked]:empty { display: none; }
+.update-popover .update-actions { margin-top: 16px; justify-content: flex-end; gap: 6px; }
+.update-popover .update-actions:not(:has(button:not([hidden]))) { display: none; }
+.update-popover .button { padding: 7px 11px; }
+.update-popover .update-notes div { line-height: 1.75; }
+.update-popover .update-progress progress { flex-basis: 100%; }
 .update-card {
   margin: 16px 0 24px; border-color: var(--accent-line);
   background: linear-gradient(110deg, var(--accent-soft), transparent 45%), var(--surface);
   font-size: 13px; overflow-wrap: anywhere;
 }
-.update-card [hidden] { display: none; }
+.update-card [hidden], .update-popover [hidden] { display: none; }
 .update-head, .update-versions, .update-prefs, .update-progress {
   display: flex; flex-wrap: wrap; align-items: center; gap: 8px 20px;
 }

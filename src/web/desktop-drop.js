@@ -1,10 +1,10 @@
 // Chromium may expose either a .lnk or its target as a File, but not its path. This is a best-effort
 // metadata match for the LOCAL console, not proof of where the drag originated or authority to open it.
 import path from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { onDisk } from '../utils/on-disk.js';
 import { execFile } from '../utils/proc.js';
 
-const script = fileURLToPath(new URL('./desktop-drop.ps1', import.meta.url));
+const script = onDisk(new URL('./desktop-drop.ps1', import.meta.url));
 const device = /^(?:con|prn|aux|nul|clock\$|conin\$|conout\$|(?:com|lpt)[0-9¹²³]) *(?:\.|$)/i;
 const basename = (s) => typeof s === 'string' && s.length > 0 && s.length <= 255 && s.isWellFormed() &&
   !/[\p{Cc}\p{Cf}\u2028\u2029<>:"/\\|?*]/u.test(s) && !/[. ]$/.test(s) && !device.test(s);

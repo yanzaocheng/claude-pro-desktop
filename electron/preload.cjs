@@ -2,6 +2,61 @@
 // Node.js and no access to Electron.
 const { contextBridge, ipcRenderer } = require('electron');
 
+// Only a real click/keyboard activation of an install button can spend this one-shot gesture.
+// Keep this in the isolated preload, not in page state accessible to scripts.
+let installClick = false;
+window.addEventListener('click', event => {
+  const button = event.target?.closest?.('#restartUpdate, #updateCard [data-update="install"], #updatePopover [data-update="install"]');
+  installClick = Boolean(event.isTrusted && button && !button.disabled && !button.hidden);
+  if (installClick) setTimeout(() => { installClick = false; }, 0);
+}, true);
+
+// A real workbench action creates a single private channel. No global write-by-id
+// API: only the pane which opened this terminal can send keystrokes to it.
+let terminalGesture = false;
+function allowTerminal(event) {
+  if (!event.isTrusted) return;
+  terminalGesture = true;
+  setTimeout(() => { terminalGesture = false; }, 0);
+}
+window.addEventListener('click', event => {
+  if (event.target.closest?.('#main [data-show-terminal], #dock [data-h="terminal"], #dock [data-p="new"], #dock [data-p="restart"]')) allowTerminal(event);
+}, true);
+window.addEventListener('keydown', event => {
+  if (!event.repeat && event.ctrlKey && !event.altKey && event.code === 'Backquote') allowTerminal(event);
+  // Ctrl+R is history search in the shell. Don't reload and kill every PTY.
+  if (event.isTrusted && (event.key === 'F5' || (event.ctrlKey && !event.shiftKey && event.key.toLowerCase() === 'r')) &&
+      !event.target.closest?.('#dock .term-host')) {
+    event.preventDefault();
+    location.reload();
+  }
+}, true);
+
+function openProjectTerminal(cwd, cols, rows, notify) {
+  if (!terminalGesture || typeof notify !== 'function' || typeof cwd !== 'string') return null;
+  terminalGesture = false;
+  const { port1, port2 } = new MessageChannel();
+  port1.onmessage = ({ data }) => {
+    notify(data);
+    if (data.type !== 'data') port1.close();
+  };
+  ipcRenderer.postMessage('cpd:project-terminal', { cwd, cols, rows }, [port2]);
+  return {
+    write(data) {
+      if (typeof data !== 'string') return;
+      for (let i = 0; i < data.length;) {
+        let end = Math.min(i + 65536, data.length);
+        if (end < data.length && /[\uD800-\uDBFF]/.test(data[end - 1])) end--;
+        port1.postMessage({ type: 'input', data: data.slice(i, end) });
+        i = end;
+      }
+    },
+    ack: length => port1.postMessage({ type: 'ack', length }),
+    resize: (cols, rows) => port1.postMessage({ type: 'resize', cols, rows }),
+    close: () => port1.close(),
+  };
+}
+
 contextBridge.exposeInMainWorld('cpd', {
   desktop: true,
   platform: process.platform,
@@ -11,6 +66,7 @@ contextBridge.exposeInMainWorld('cpd', {
   notify: (title, body) => ipcRenderer.send('cpd:notify', { title: String(title || ''), body: String(body || '') }),
   // show a file or folder in the file manager
   reveal: (path) => ipcRenderer.invoke('cpd:reveal', String(path || '')),
+  openProjectTerminal,
   openExternal: (url) => ipcRenderer.invoke('cpd:open-external', String(url || '')),
   appInfo: () => ipcRenderer.invoke('cpd:app-info'),
   updates: {
@@ -18,7 +74,11 @@ contextBridge.exposeInMainWorld('cpd', {
     configure: (options) => ipcRenderer.invoke('cpd:update', 'configure', options),
     check: () => ipcRenderer.invoke('cpd:update', 'check'),
     download: () => ipcRenderer.invoke('cpd:update', 'download'),
-    install: () => ipcRenderer.invoke('cpd:update', 'install'),
+    install: () => {
+      if (!installClick) return ipcRenderer.invoke('cpd:update', 'get');
+      installClick = false;
+      return ipcRenderer.invoke('cpd:update', 'install');
+    },
     subscribe: (notify) => {
       if (typeof notify !== 'function') throw new TypeError('Expected listener');
       const receive = (_, state) => notify(state);

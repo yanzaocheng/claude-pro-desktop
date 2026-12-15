@@ -1,5 +1,6 @@
 // Line diff (Myers O(ND)) and hunk construction for displaying edits.
 import { Worker } from 'node:worker_threads';
+import { onDisk } from './on-disk.js';
 
 // The lines both versions start and end with are left out of the Myers run: an edit of a big file differs in a few
 // lines, and the search's memory grows with lines × differences (a one-line edit of a 6,000-line file used to hit
@@ -179,7 +180,7 @@ function stop(w) {
 }
 
 function start() {
-  const w = new Worker(new URL('./diff-worker.js', import.meta.url), {
+  const w = new Worker(onDisk(new URL('./diff-worker.js', import.meta.url)), {
     execArgv: [], resourceLimits: { maxOldGenerationSizeMb: 128 },
   });
   for (const event of ['error', 'messageerror', 'exit']) w.once(event, () => stop(w));

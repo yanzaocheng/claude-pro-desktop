@@ -24,6 +24,7 @@ import crypto from 'node:crypto';
 import { spawn } from '../utils/proc.js';
 import { asNodeEnv } from '../utils/shell.js';
 import { fileURLToPath } from 'node:url';
+import { onDisk } from '../utils/on-disk.js';
 import { Cdp, CdpError, abortError } from './cdp.js';
 import { autoAllow, autoAllowSupported } from './allow.js';
 import { CONFIG_DIR } from '../config.js';
@@ -259,7 +260,7 @@ function dial(pipe) {
 }
 
 function startBroker() {
-  const child = spawn(process.execPath, [fileURLToPath(import.meta.url), '--serve'], { detached: true, stdio: 'ignore', windowsHide: true, env: asNodeEnv(process.env) });
+  const child = spawn(process.execPath, [onDisk(import.meta.url), '--serve'], { detached: true, stdio: 'ignore', windowsHide: true, env: asNodeEnv(process.env) });
   child.on('error', () => {});
   child.unref();
 }
