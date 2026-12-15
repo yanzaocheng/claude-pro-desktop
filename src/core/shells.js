@@ -19,9 +19,11 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
+import { isUtf8 } from 'node:buffer';
+import { setTimeout as sleep } from 'node:timers/promises';
 import { spawn, spawnSync } from '../utils/proc.js';
 import { CONFIG_DIR } from '../config.js';
-import { spawnShell, findPs, parsePsRows, msysTree, killTree, killTreeSync, processAlive, runAsync } from '../utils/shell.js';
+import { spawnShell, findPs, parsePsRows, msysTree, killTree, killTreeSync, processAlive, runAsync, findShell, refreshPath, childEnv } from '../utils/shell.js';
 import { OutputDecoder } from '../utils/encoding.js';
 import { writeJson } from '../utils/jsonfile.js';
 import { stripAnsi } from '../ui/ansi.js';
@@ -55,7 +57,8 @@ function save(rec) {
 function readRec(file) {
   try {
     const rec = JSON.parse(fs.readFileSync(file, 'utf8'));
-    return rec && typeof rec.uid === 'string' && typeof rec.id === 'string' ? rec : null;
+    return rec && typeof rec.uid === 'string' && /^[a-f0-9-]{36}$/.test(rec.uid) &&
+      path.basename(file) === `${rec.uid}.json` && /^bash_\d+$/.test(rec.id) ? rec : null;
   } catch { return null; }
 }
 
@@ -256,7 +259,11 @@ async function killRecorded(rec) {
 // ---------------------------------------------------------------- the shells of this process
 
 // A background command: started with its output into a file. Returns its id (bash_N).
-export function startShell({ shell, command, cwd, env, stdin, owner = null, sessionId = null, description = '' }) {
+export function startShell(options) {
+  return launchShell(options).id;
+}
+
+function launchShell({ shell, command, cwd, env, stdin, owner = null, sessionId = null, description = '' }) {
   fs.mkdirSync(shellsDir(), { recursive: true });
   const uid = crypto.randomUUID();
   // (not 'a': on Windows that is append-only access, to which MSYS programs, bash's own echo included, cannot write;
@@ -274,16 +281,18 @@ export function startShell({ shell, command, cwd, env, stdin, owner = null, sess
   }
   const rec = {
     uid, id: `bash_${++counter}`, owner, ownerPid: process.pid, sessionId, command, description: String(description || ''),
+    hasStdin: typeof stdin === 'string' && stdin.length > 0, // never store or replay stdin (it can be a secret)
     cwd, startedAt: Date.now(), status: 'running', exitCode: null, endedAt: null, released: null, seen: Date.now(), readPos: 0,
     kind: shell.kind, winpid: isWin ? child.pid : null, pid: isWin ? null : child.pid, startKey: isWin ? null : startKey(child.pid),
     msysPid: null, msysWinpid: null,
   };
-  shells.set(uid, { rec, child });
+  const entry = { rec, child };
+  shells.set(uid, entry);
   // not this process's to wait for: it would keep a process that is done (a restart) from exiting
   child.unref();
   child.stdin?.unref?.();
   child.on('exit', (code) => {
-    rec.status = rec.status === 'killed' ? 'killed' : 'completed';
+    rec.status = entry.stopping || rec.status === 'killed' ? 'killed' : 'completed';
     rec.exitCode = code;
     rec.endedAt = Date.now();
     save(rec);
@@ -300,7 +309,7 @@ export function startShell({ shell, command, cwd, env, stdin, owner = null, sess
   const ended = [...shells.values()].filter((s) => s.rec.status !== 'running' && s.rec.owner === owner).sort((a, b) => a.rec.startedAt - b.rec.startedAt);
   for (const s of ended.slice(0, Math.max(0, ended.length - MAX_ENDED))) { shells.delete(s.rec.uid); removeFiles(s.rec.uid); }
   startHeartbeat();
-  return rec.id;
+  return rec;
 }
 
 function entryOf(id, owner) {
@@ -312,7 +321,7 @@ function current(s) { return s.child ? s.rec : refresh(s.rec); }
 
 export function listShells(owner) {
   return [...shells.values()].filter((s) => ownedBy(s.rec, owner)).map(current).sort((a, b) => a.startedAt - b.startedAt)
-    .map((r) => ({ id: r.id, command: r.command, description: r.description || '', status: r.status, exitCode: r.exitCode, startedAt: r.startedAt }));
+    .map((r) => ({ uid: r.uid, id: r.id, command: r.command, description: r.description || '', status: r.status, exitCode: r.exitCode, startedAt: r.startedAt }));
 }
 
 export const hasShell = (id, owner) => Boolean(entryOf(id, owner));
@@ -347,17 +356,140 @@ export function readShell(id, owner) {
   return { status: rec.status, exitCode: rec.exitCode, text: stripAnsi(text), skipped };
 }
 
+// A stop isn't complete just because the OS was asked to kill a tree. Keep the
+// update guard closed while the command is still alive, and never start two copies.
+async function stopEntry(s) {
+  const { rec, child } = s;
+  s.stopping = true;
+  try {
+    if (child) await killTree(child, { orphans: true });
+    else if (isWin) {
+      // After an app restart the launcher's PID may already belong to someone
+      // else. Only stop a live MSYS tree whose two ids still match.
+      const ps = findPs();
+      if (!ps || !rec.msysPid || !rec.msysWinpid) return false;
+      const result = await runAsync(ps, ['-W']);
+      const rows = result.code === 0 ? parsePsRows(result.out) : [];
+      if (!rows.some(r => r.pid === rec.msysPid && r.winpid === rec.msysWinpid)) return false;
+      const pids = msysTree(rows, rec.msysPid);
+      await runAsync('taskkill', ['/F', '/T', ...pids.flatMap(pid => ['/PID', String(pid)])], { timeout: 10000 });
+    } else await killRecorded(rec);
+    const alive = () => child
+      ? (child.exitCode === null && child.signalCode === null) || (rec.msysWinpid && processAlive(rec.msysWinpid))
+      : stillRunning(rec);
+    const until = Date.now() + 3000;
+    while (alive() && Date.now() < until) await sleep(50);
+    if (alive()) return false;
+    rec.status = 'killed';
+    rec.endedAt ??= Date.now();
+    if (shells.has(rec.uid)) save(rec);
+    return true;
+  } finally { s.stopping = false; }
+}
+
 export async function killShell(id, owner) {
   const s = entryOf(id, owner);
   if (!s) return { found: false };
   const rec = current(s);
   if (rec.status !== 'running') return { found: true, status: rec.status, command: rec.command };
-  rec.status = 'killed';
-  if (s.child) await killTree(s.child, { orphans: true }); // still running: the shell, or what it left running
-  else await killRecorded(rec);
-  rec.endedAt = Date.now();
-  save(rec);
+  if (s.stopping || s.managing || !await stopEntry(s)) return { found: true, status: 'running', command: rec.command };
   return { found: true, killed: true, command: rec.command };
+}
+
+// The UI uses the immutable run uid, not the short, process-local bash_N. An
+// absent owner must never act as a wildcard here, even during session recovery.
+function belongs(rec, owner, sessionId) {
+  return Boolean(owner && sessionId && rec.owner === owner && rec.sessionId === sessionId);
+}
+
+function summary(rec, detail = false) {
+  const { uid, id, command, cwd, description, startedAt, endedAt, status, exitCode } = rec;
+  const label = description || command.replace(/\s+/g, ' ').trim().slice(0, 120);
+  return { uid, id, label, startedAt, endedAt, status, exitCode, restartable: !rec.hasStdin && !rec.replacedBy,
+    ...(detail ? { command, cwd } : {}) };
+}
+
+export function managedShells(owner, sessionId) {
+  return [...shells.values()].filter(s => belongs(s.rec, owner, sessionId) && !s.rec.replacedBy)
+    .map(s => summary(current(s))).sort((a, b) => b.startedAt - a.startedAt);
+}
+
+export function hasShellHistory(owner, sessionId) {
+  for (const { rec } of shells.values()) {
+    if (belongs(rec, owner, sessionId) && !rec.replacedBy && rec.status !== 'running') return true;
+  }
+  return false;
+}
+
+const conflict = message => Object.assign(new Error(message), { status: 409 });
+function managedEntry(uid, owner, sessionId) {
+  const entry = shells.get(uid);
+  if (!entry || !belongs(entry.rec, owner, sessionId)) throw Object.assign(new Error('后台命令不存在或已过期。'), { status: 404 });
+  return entry;
+}
+
+// A bounded byte cursor per viewer. Never call readShell here: it consumes
+// unread output owed to the agent's next BashOutput, even across an update.
+export async function viewShell(uid, owner, sessionId, offset) {
+  const entry = managedEntry(uid, owner, sessionId);
+  const rec = current(entry);
+  const shell = summary(rec, true);
+  const log = await fs.promises.open(fileOf(uid, 'log'), 'r');
+  try {
+    const { size } = await log.stat();
+    const reset = !Number.isSafeInteger(offset) || offset < 0 || offset > size;
+    const cursor = reset ? 0 : offset;
+    const from = Math.max(cursor, size - 128 * 1024);
+    const buffer = Buffer.alloc(size - from);
+    const { bytesRead } = await log.read(buffer, 0, buffer.length, from);
+    const decoder = new OutputDecoder();
+    let text = decoder.write(buffer.subarray(0, bytesRead));
+    // Display complete UTF-8 prompts even when the program has not printed a newline.
+    if (shell.status !== 'running' || (decoder.pending && isUtf8(decoder.pending))) text += decoder.end();
+    return { shell, text: stripAnsi(text), offset: from + bytesRead - (decoder.pending?.length || 0),
+      reset: reset || from > cursor, truncated: from > cursor };
+  } finally { await log.close(); }
+}
+
+export async function controlShell(uid, owner, sessionId, action, config, stillCurrent) {
+  const entry = managedEntry(uid, owner, sessionId);
+  const rec = current(entry);
+  if (entry.managing || entry.stopping) throw conflict('此命令正在处理，请稍后再试。');
+  if (rec.replacedBy) throw conflict('此命令已有新的运行记录，请刷新列表。');
+  const allowed = rec.status === 'running' ? ['stop', 'restart'] : ['start'];
+  if (!allowed.includes(action)) {
+    throw conflict('命令状态已变化，请刷新后重试。');
+  }
+  const check = () => {
+    if (shells.get(uid) !== entry || !belongs(rec, owner, sessionId) || !stillCurrent()) {
+      throw conflict('会话已切换、结束或正在更新，请刷新后重试。');
+    }
+  };
+  entry.managing = true;
+  try {
+    check();
+    let shell;
+    if (action !== 'stop') {
+      if (rec.hasStdin) throw conflict('原命令使用了标准输入，不能安全重放，请让助手重新执行。');
+      await refreshPath();
+      shell = findShell(config);
+      if (shell.kind !== rec.kind) throw conflict('当前命令解释器与原来不同，请让助手重新执行。');
+      if (!(await fs.promises.stat(rec.cwd).catch(() => null))?.isDirectory()) throw conflict('原工作目录不存在或不可用。');
+      check();
+    }
+    if (action !== 'start' && rec.status === 'running' && !await stopEntry(entry)) {
+      throw conflict('未能确认原程序已停止，未启动新进程。请检查后重试。');
+    }
+    if (action === 'stop') return summary(rec, true);
+    check();
+    // Only replay the command the user inspected. No client-supplied command,
+    // working directory, executable, PID or environment reaches spawnShell.
+    const next = launchShell({ shell, command: rec.command, cwd: rec.cwd, description: rec.description,
+      env: childEnv(), owner, sessionId });
+    rec.replacedBy = next.uid;
+    if (shells.has(uid)) save(rec);
+    return summary(next, true);
+  } finally { entry.managing = false; }
 }
 
 // The session ends (every session of the process when `owner` is not given): its shells are killed, their files go.

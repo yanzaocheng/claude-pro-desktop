@@ -215,6 +215,7 @@ export const KillShellTool = {
   async call(input, ctx = {}) {
     const r = await killShell(input.shell_id, ctx.config?.owner);
     if (!r.found) return { isError: true, content: `No background shell with id ${input.shell_id}` };
+    if (r.status === 'running') return { isError: true, content: `Shell ${input.shell_id} is busy or could not be stopped; check its status before retrying.` };
     if (!r.killed) return { content: `Shell ${input.shell_id} is not running (status: ${r.status})` };
     return { content: `Successfully killed shell: ${input.shell_id} (${r.command})` };
   },

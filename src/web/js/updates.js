@@ -1,6 +1,7 @@
 // Desktop updates live in the main process. One subscription for the window, not one per visit to Settings.
 import { $, $$, fmtBytes, fmtTime } from "./util.js";
 import { hasUnsavedEditors } from "./dock.js";
+import { openBackgroundShells } from "./background-shells.js";
 
 const updates = window.cpd?.updates;
 const STATUS = {
@@ -72,6 +73,7 @@ const controls = `<div class="actions update-actions">
   <button type="button" class="button" data-update="get">重试</button>
   <button type="button" class="button" data-update="check">检查更新</button>
   <button type="button" class="button" data-update="download">下载更新</button>
+  <button type="button" class="button secondary" data-manage-shells hidden>管理后台命令</button>
   <button type="button" class="button" data-update="install">重启更新</button>
   <button type="button" class="button secondary" data-update="later">稍后</button>
 </div>`;
@@ -82,6 +84,10 @@ const details = `<div class="update-versions"><span><span class="update-product"
 <div class="update-notes"><strong>更新说明</strong><div></div></div>`;
 
 function wireActions(root) {
+  $("[data-manage-shells]", root)?.addEventListener("click", () => {
+    closeUpdatePopover();
+    openBackgroundShells();
+  });
   for (const button of $$('[data-update]', root)) {
     button.addEventListener("click", (event) => {
       const method = button.dataset.update;
@@ -246,9 +252,10 @@ function renderPanel(card, s, phase, notify, percent) {
   check.classList.toggle("secondary", phase === "available");
   download.hidden = phase !== "available";
   download.textContent = retryDownload ? "重试下载" : "下载更新";
+  find("[data-manage-shells]").hidden = phase !== "ready" || !s.message?.includes("后台命令");
   find('[data-update="install"]').hidden = phase !== "ready";
   find('[data-update="later"]').hidden = !notify;
-  for (const button of $$("[data-update]", card)) button.disabled = !!pending;
+  for (const button of $$("[data-update], [data-manage-shells]", card)) button.disabled = !!pending;
   if (card.popover) {
     // Keep keyboard focus in the panel if an action disappears; never autofocus restart.
     if (card.contains(focused) && (focused.hidden || focused.disabled)) find(".icon-btn").focus({ preventScroll: true });

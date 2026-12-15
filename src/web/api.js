@@ -3,12 +3,14 @@
 
 export { useHost, subscribeWorkspace, notifyWorkspace } from './routes/ctx.js';
 import { sessionRoutes } from './routes/sessions.js';
+import { shellRoutes } from './routes/background-shells.js';
 import { providerRoutes } from './routes/providers.js';
 import { promptRoutes } from './routes/prompts.js';
 import { extensionRoutes } from './routes/extensions.js';
 
 export const routes = [
   ...sessionRoutes,
+  ...shellRoutes,
   ...providerRoutes,
   ...promptRoutes,
   ...extensionRoutes,

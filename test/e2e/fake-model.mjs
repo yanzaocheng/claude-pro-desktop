@@ -28,7 +28,7 @@ function toolReply(res, name, input, id = `toolu_${name}`) {
     ['content_block_stop', { index: 1 }], ...stop('tool_use', 20)]);
 }
 
-export function startFakeModel({ cwd, browser }) {
+export function startFakeModel({ cwd, browser, tool }) {
   const seen = [];
   const prompts = []; // the text of each user message that started a turn (what the model was asked)
   const server = http.createServer((req, res) => {
@@ -52,6 +52,10 @@ export function startFakeModel({ cwd, browser }) {
         // A Browser input to stream, or a final answer. Repeated calls need distinct tool_use ids.
         const reply = browser({ prompt, result: toolResult, tools: r.tools });
         return typeof reply === 'string' ? textReply(res, reply) : toolReply(res, 'Browser', reply, `toolu_Browser_${seen.length}`);
+      }
+      if (tool) {
+        const reply = tool({ prompt, result: toolResult, tools: r.tools });
+        return typeof reply === 'string' ? textReply(res, reply) : toolReply(res, reply.name, reply.input, `toolu_${reply.name}_${seen.length}`);
       }
       if (toolResult) {
         const result = content.filter((b) => b.type === 'tool_result').map((b) => (typeof b.content === 'string' ? b.content : JSON.stringify(b.content))).join(' ');

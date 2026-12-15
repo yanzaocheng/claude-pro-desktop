@@ -29,7 +29,7 @@ export const handoverMethods = {
       for (const s of listBackgroundShells(owner)) {
         if (s.status !== 'running') continue;
         const command = String(s.command || '').replace(/\s+/g, ' ').trim().slice(0, 300);
-        out.push({ kind: 'shell', id: s.id, label: s.description || command, command, since: s.startedAt || null });
+        out.push({ kind: 'shell', uid: s.uid, id: s.id, label: s.description || command, command, since: s.startedAt || null });
       }
     }
     return out;

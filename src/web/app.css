@@ -685,6 +685,27 @@ details.proj > div { padding: 0 0 6px 18px; }
 .bg-label { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--text); }
 .bg-id { flex: none; font-family: var(--mono); font-size: 11px; color: var(--faint); }
 .bg-time { flex: none; min-width: 58px; padding: 1px 8px; border-radius: 99px; background: var(--surface-2); color: var(--muted); font-size: 11.5px; text-align: center; font-variant-numeric: tabular-nums; }
+button.bg-row { width: 100%; border: 0; background: none; color: inherit; font: inherit; text-align: left; cursor: pointer; outline-offset: -2px; }
+button.bg-row::after { content: "›"; font-size: 16px; color: var(--muted); }
+button.bg-row:hover .bg-label { color: var(--accent-text); }
+.bgwork [data-shell-history] { display: block; margin-left: auto; padding: 2px 7px; border: 0; border-radius: 6px; color: var(--accent-text); background: var(--surface-2); font: 12px/1.6 var(--font); cursor: pointer; }
+.bgwork [data-shell-history]:hover { background: var(--accent-soft); }
+.bgwork [data-shell-history] + .chev { margin-left: 0; }
+
+/* The updater can open this dialog over the mobile drawer. */
+.shell-modal { z-index: 50; grid-template-columns: minmax(0, 1fr); }
+.shell-list, .shell-detail, .shell-info { display: grid; grid-template-columns: minmax(0, 1fr); gap: 10px; font-size: 13px; overflow-wrap: anywhere; }
+.shell-modal .modal-error:empty { display: none; }
+.shell-rows button { display: flex; align-items: center; gap: 10px; width: 100%; padding: 10px; border: 0; border-bottom: 1px solid var(--line); background: none; color: var(--text); font: inherit; text-align: left; cursor: pointer; }
+.shell-rows button:hover { background: var(--surface-2); }
+.shell-rows button > :first-child { flex: 1; min-width: 0; }
+.shell-rows .muted { display: block; font-size: 12px; }
+.shell-detail [data-shell-back] { justify-self: start; }
+.shell-source, .shell-log { margin: 0; padding: 10px 12px; border-radius: var(--radius-sm); white-space: pre-wrap; tab-size: 4; overflow: auto; }
+.shell-source { max-height: 18dvh; background: var(--code-bg); color: var(--text-2); }
+.shell-source > :first-child { color: var(--muted); margin-bottom: 4px; }
+.shell-log { height: clamp(150px, 44dvh, 500px); background: var(--term-bg); border: 1px solid var(--line-strong); }
+.shell-log:empty::before { content: "暂无输出"; color: var(--muted); }
 .todo-bar { flex: 0 1 120px; height: 4px; border-radius: 99px; background: var(--surface-3); overflow: hidden; }
 .todo-bar i { display: block; height: 100%; border-radius: inherit; background: var(--ok); transition: width .3s ease; }
 .todo-row { display: flex; align-items: flex-start; gap: 9px; padding: 4px 12px; color: var(--text-2); line-height: 1.5; }

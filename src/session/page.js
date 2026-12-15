@@ -7,6 +7,7 @@ import { c, stripAnsi } from '../ui/ansi.js';
 import { modelInfo } from '../ui/render.js';
 import { CONFIG_DIR } from '../config.js';
 import { messageTokens } from '../core/context-meter.js';
+import { hasShellHistory } from '../core/shells.js';
 import { webModelChoices, effortChoices, shownEffort } from '../providers/choices.js';
 import { listDirectory, recentDirectories } from '../utils/dirs.js';
 import { formatClock } from '../providers/ratelimit.js';
@@ -99,6 +100,7 @@ export const remoteMethods = {
       tasks: this.runtime.tasks.running().length,
       taskPhase: (this.agent.task || this.agent.lastTask)?.phase || null,
       background: this.backgroundWork(),
+      hasShellHistory: hasShellHistory(this.owner, this.store.id),
       restarting: Boolean(this.restartRequest || this.holder.restartWaits?.(this)),
       asking: this.dialogs.length > 0, // a question waits for an answer (the page reminds the user of it)
       conversationId: this.store.id,
