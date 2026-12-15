@@ -7,8 +7,9 @@ import { wholeOutputs } from "./dialogs.js";
 import { view, page, mobileLayout } from "./view.js";
 import { ws, loadWorkspace, archive, putAway } from "./workspace.js";
 import { composer, quoteSelection, popMenu, wireModelPickers, paintMaker } from "./composer.js";
-import { pendingFirstSends, browseProjectDirectories } from "./page-new.js";
+import { pendingFirstSends, adoptNewBrowser, browseProjectDirectories } from "./page-new.js";
 import { setDockWorkspace, dockButton } from "./dock.js";
+import { sessionBrowserScope } from "./dock-browser.js";
 import { findInConversation, FIND_ICON, takePendingFind } from "./find.js";
 
 // Where each conversation was being read, so that it opens there again (the user's request, 2026-11-28: switching
@@ -33,7 +34,14 @@ export function liveView(peerId) {
     </div>`, "chat");
   // the panel follows the session's folder (known from the sidebar's list at once, else from its first status)
   const listed = ws.live.find((l) => l.peerId === peerId);
-  if (listed?.status?.cwd || listed?.cwd) setDockWorkspace(listed.status?.cwd || listed.cwd);
+  let cwd = listed?.cwd || null;
+  function followSession(s) {
+    if (!el.isConnected) return;
+    cwd = s?.cwd || cwd;
+    if (s?.sessionId) adoptNewBrowser(peerId, s.sessionId);
+    setDockWorkspace(cwd, sessionBrowserScope(s?.sessionId));
+  }
+  followSession(listed?.status);
   const log = $("#log", el);
   const scroller = $("#lscroll", el);
   const elements = new Map();
@@ -259,7 +267,7 @@ export function liveView(peerId) {
     status = next || {};
     const busy = Boolean(status.turn ?? status.busy);
     statusAt = Date.now();
-    if (status.cwd) setDockWorkspace(status.cwd);
+    followSession(status);
     $("#ltitle", el).textContent = status.title || status.name || "Claude Pro";
     const sub = `@${esc(status.name || "")}${status.cwd ? ` · ${pathButton(status.cwd)}` : ""}${status.hidden ? "" : " · 在终端窗口里运行"}`;
     if (sub !== subShown) { $("#lsub", el).innerHTML = sub; subShown = sub; }

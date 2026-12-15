@@ -9,6 +9,7 @@ import { loadWorkspace, archive } from "./workspace.js";
 import { composer, popMenu } from "./composer.js";
 import { queueFirstMessage } from "./page-new.js";
 import { setDockWorkspace, dockButton } from "./dock.js";
+import { sessionBrowserScope } from "./dock-browser.js";
 
 let sessionCache = null;
 export async function sessions() {
@@ -90,7 +91,7 @@ export async function sessionView(dir, id) {
   // replaces this one; what is drawn here meanwhile is the same conversation. (The console puts it away again once
   // nobody has looked at it for a while: see SessionHost.reap.)
   const base = `/api/sessions/${encodeURIComponent(dir)}/${encodeURIComponent(id)}`;
-  if (d.cwd) setDockWorkspace(d.cwd);
+  setDockWorkspace(d.cwd || null, sessionBrowserScope(id));
   el.innerHTML = `<div class="chat-page">
       <header class="chat-head"><div class="chat-titles"><h2>${esc(d.title)}</h2><div class="chat-sub">${d.cwd ? pathButton(d.cwd) : esc(shortPath(dir))} · ${d.count} 条消息 · ${fmtBytes(d.size)}${d.cost ? ` · ${fmtUsd(d.cost)}` : ""} · 最后使用 ${esc(fmtTime(d.mtime))}</div></div>${procToggleButton("hproc")}${dockButton()}<button type="button" class="icon-btn" id="hmenu" title="更多">${ICON.more}</button></header>
       <div class="chat-scroll" id="hscroll"><div class="chat-log" id="log"></div></div>

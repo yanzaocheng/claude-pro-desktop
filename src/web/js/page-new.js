@@ -6,6 +6,7 @@ import { page, mobileLayout, app } from "./view.js";
 import { ws, projectKey, baseName, loadWorkspace } from "./workspace.js";
 import { draftImages, draftText, saveDraft, composer, popMenu, wireModelPickers, paintMaker } from "./composer.js";
 import { setDockWorkspace, dockButton } from "./dock.js";
+import { newBrowserScope, sessionBrowserScope } from "./dock-browser.js";
 
 // The folder browser (添加工作区, 其他目录…): in the page, so on top and at once, and the same from a phone (the
 // folders are those of the computer claude-pro runs on). The places on the side, the path in pieces, the folder's
@@ -107,14 +108,14 @@ export async function newView() {
     placeholder: "描述你要它做的事，输入 @ 可以引用文件。Enter 发送，Shift+Enter 换行",
     left: `<button type="button" class="chip" id="ndir" title="会话在哪个目录里工作">${ICON.folder}<span></span>${ICON.caret}</button><button type="button" class="chip" id="nprompt" title="选择本次会话使用的系统提示词"><span>提示词：默认</span>${ICON.caret}</button>`,
     right: `<button type="button" class="chip maker-chip" id="nmaker" title="选择厂家"><i class="chip-logo"></i><span>厂家</span>${ICON.caret}</button><button type="button" class="chip" id="nmodel" title="选择模型"><span>模型</span>${ICON.caret}</button><button type="button" class="chip" id="neffort" title="选择思考强度"><span>思考强度</span>${ICON.caret}</button>`,
-    onSend: async (text, images) => startSession(dir, text, images, { model, effort, ...(prompt ? { prompt } : {}) }),
+    onSend: async (text, images) => startSession(dir, text, images, { model, effort, ...(prompt ? { prompt } : {}) }, newBrowserScope(dir)),
     draftKey: "new",
   });
   const chip = $("#ndir", el);
   const paintDir = () => {
     $("span", chip).textContent = dir ? baseName(dir) : "选择目录";
     chip.title = dir ? `会话在 ${dir} 里工作` : "选择目录";
-    setDockWorkspace(dir || null); // (the panel shows the folder chosen)
+    setDockWorkspace(dir || null, newBrowserScope(dir));
   };
   paintDir();
   const makerChip = $("#nmaker", el), modelChip = $("#nmodel", el), effortChip = $("#neffort", el), promptChip = $("#nprompt", el);
@@ -191,6 +192,22 @@ export async function newView() {
 }
 
 export const pendingFirstSends = new Set();
+// Only a first send from the new page owns that page's tabs. A sidebar launch or a history
+// resume in the same folder must never take them. Older kernels may tell us the session id later.
+const pendingBrowsers = new Map();
+export async function adoptNewBrowser(peerId, sessionId, from = pendingBrowsers.get(peerId)) {
+  if (!window.cpd?.browser || !from) return;
+  if (!sessionId) {
+    if (peerId) pendingBrowsers.set(peerId, from);
+    return;
+  }
+  pendingBrowsers.delete(peerId);
+  try {
+    const result = await window.cpd.browser.action(sessionBrowserScope(sessionId), "adopt", from);
+    if (result.error) toast("未能转移新会话的浏览器标签页", "error");
+  } catch { toast("未能转移新会话的浏览器标签页", "error"); }
+}
+
 export function queueFirstMessage(peerId, text, images = []) {
   const key = `live:${peerId}`;
   if (draftText(key) || draftImages.has(key)) throw new Error("该会话已有未发送的草稿，本条消息仍保留在当前输入框");
@@ -221,7 +238,7 @@ function askProjectTrust(dir, trust) {
 }
 
 // A new session in `dir`, run by the console; it is opened here and the message goes to it.
-export async function startSession(dir, text, images, choices = {}) {
+export async function startSession(dir, text, images, choices = {}, browserScope = "") {
   if (!dir) throw new Error("先选一个目录");
   const here = location.hash;
   const before = new Set(ws.live.map((r) => r.peerId));
@@ -234,11 +251,16 @@ export async function startSession(dir, text, images, choices = {}) {
     r = await api("/api/live/new", { method: "POST", body: { cwd: dir, ...choices, trust, trustHash: e.data.trust.hash } });
   }
   localStorage.setItem("cpNewDir", r.cwd);
+  if (browserScope) await adoptNewBrowser(r.peerId, r.sessionId, browserScope);
   const until = Date.now() + 30_000;
   let found = r.peerId ? { peerId: r.peerId } : null;
   while (!found && Date.now() < until) {
     await new Promise((res) => setTimeout(res, 1000));
-    try { found = (await api("/api/live")).sessions.find((x) => !before.has(x.peerId) && projectKey(x.status?.cwd || x.cwd) === projectKey(r.cwd)); } catch { /* again */ }
+    try {
+      found = (await api("/api/live")).sessions.find((x) => r.sessionId
+        ? x.status?.sessionId === r.sessionId
+        : !before.has(x.peerId) && projectKey(x.status?.cwd || x.cwd) === projectKey(r.cwd));
+    } catch { /* again */ }
   }
   if (!found) throw new Error("会话 30 秒内没有上线：可能是启动出错了，请查看设置里的日志目录");
   if (text || images?.length) queueFirstMessage(found.peerId, text, images);

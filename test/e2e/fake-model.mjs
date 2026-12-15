@@ -18,17 +18,17 @@ function textReply(res, text) {
     ['content_block_stop', { index: 0 }], ...stop('end_turn')]);
 }
 
-function toolReply(res, name, input) {
+function toolReply(res, name, input, id = `toolu_${name}`) {
   const json = JSON.stringify(input);
   sse(res, [start('msg_tool'), ['content_block_start', { index: 0, content_block: { type: 'text', text: '' } }],
     ['content_block_delta', { index: 0, delta: { type: 'text_delta', text: '好的，我来处理。' } }], ['content_block_stop', { index: 0 }],
-    ['content_block_start', { index: 1, content_block: { type: 'tool_use', id: `toolu_${name}`, name, input: {} } }],
+    ['content_block_start', { index: 1, content_block: { type: 'tool_use', id, name, input: {} } }],
     ['content_block_delta', { index: 1, delta: { type: 'input_json_delta', partial_json: json.slice(0, 10) } }],
     ['content_block_delta', { index: 1, delta: { type: 'input_json_delta', partial_json: json.slice(10) } }],
     ['content_block_stop', { index: 1 }], ...stop('tool_use', 20)]);
 }
 
-export function startFakeModel({ cwd }) {
+export function startFakeModel({ cwd, browser }) {
   const seen = [];
   const prompts = []; // the text of each user message that started a turn (what the model was asked)
   const server = http.createServer((req, res) => {
@@ -45,13 +45,19 @@ export function startFakeModel({ cwd }) {
       if (r.stream === false || !r.tools?.length) return textReply(res, '桌面端测试');
       const last = r.messages.at(-1);
       const content = Array.isArray(last?.content) ? last.content : [{ type: 'text', text: String(last?.content || '') }];
-      if (content.some((b) => b.type === 'tool_result')) {
+      const toolResult = content.find((b) => b.type === 'tool_result');
+      const prompt = content.filter((b) => b.type === 'text').map((b) => b.text).join('\n');
+      if (!toolResult) prompts.push(prompt);
+      if (browser) {
+        // A Browser input to stream, or a final answer. Repeated calls need distinct tool_use ids.
+        const reply = browser({ prompt, result: toolResult, tools: r.tools });
+        return typeof reply === 'string' ? textReply(res, reply) : toolReply(res, 'Browser', reply, `toolu_Browser_${seen.length}`);
+      }
+      if (toolResult) {
         const result = content.filter((b) => b.type === 'tool_result').map((b) => (typeof b.content === 'string' ? b.content : JSON.stringify(b.content))).join(' ');
         const said = /node-says-(\S+)/.exec(result);
         return textReply(res, said ? `REPL 结果 ${said[1]}` : '已写入 hello.txt，内容是 hi。');
       }
-      const prompt = content.filter((b) => b.type === 'text').map((b) => b.text).join('\n');
-      prompts.push(prompt);
       if (/^\s*[/!@]/.test(prompt)) return textReply(res, `收到普通消息：${prompt.trim().slice(0, 40)}`);
       if (/node 计算/.test(prompt)) return toolReply(res, 'REPL', { language: 'node', code: 'console.log("node-says-" + (6 * 7) + "-" + process.versions.node)' });
       if (/命令|command/i.test(prompt)) return toolReply(res, 'Bash', { command: 'echo from-bash > ran.txt', description: 'write a file' });

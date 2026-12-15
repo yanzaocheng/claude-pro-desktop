@@ -27,8 +27,8 @@ export function route() {
   if (view.cleanup) { try { view.cleanup(); } catch { /* ignore */ } view.cleanup = null; }
   main.scrollTop = 0;
   app.setDrawer(false);
-  // (the conversation views say their workspace themselves, once they know it; the other pages have none)
-  if (!/^(new|live|session)$/.test(name)) setDockWorkspace(null);
+  // Only liveView binds the new scope synchronously. Don't leave a native page over a loading view.
+  if (name !== "live" || !parts[1]) setDockWorkspace(null);
   const views = { new: newView, overview, sessions, session: () => sessionView(parts[1], parts[2]), live: () => (parts[1] ? liveView(parts[1]) : newView()), providers, settings, prompts: promptsPage, memory, extensions, usage };
   (views[name] || newView)();
 }

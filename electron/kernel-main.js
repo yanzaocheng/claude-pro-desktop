@@ -7,8 +7,10 @@ import { makeRequest, ShimResponse } from '../src/desktop/http-shim.js';
 import { startConsole } from '../src/desktop/console.js';
 import { createUpdateGate } from './kernel-update.js';
 import { stopBroker } from '../src/browser/broker.js';
+import { setEmbeddedBrowserPort } from '../src/browser/embedded.js';
 
 const port = process.parentPort;
+setEmbeddedBrowserPort(port);
 const updates = createUpdateGate((message) => port.postMessage(message));
 let host = null; // refuse an update during startup, rather than acquiring a lock after a timeout
 const open = new Map(); // request id -> its response, until it ends or the window gives it up

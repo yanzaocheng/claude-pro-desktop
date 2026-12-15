@@ -5,6 +5,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { AsyncLocalStorage } from 'node:async_hooks';
+import { randomUUID } from 'node:crypto';
 import { browserSessionFor, BrowserError, CdpError, refId, safeUrl } from '../browser/session.js';
 import { snapshotLines, renderLines, diffLines, renderDiff, findLines } from '../browser/snapshot.js';
 import { CONFIG_DIR } from '../config.js';
@@ -21,13 +22,14 @@ const ACTIONS = ['tabs', 'open', 'switch', 'navigate', 'back', 'forward', 'reloa
 // After these the page is another one: it is shown whole. After these it is the same page: what changed is shown.
 // After a step that reads the page (the model chose how to look at it), the page is not shown again at the end.
 const READING = new Set(['find', 'text', 'eval', 'screenshot']);
+const TAB_ACTIONS = new Set(['tabs', 'open', 'switch', 'close', 'disconnect']);
 
 const cut = cutText; // (never between the halves of an emoji: see utils/text.js)
 
 // The browser tool is left out when CLAUDE_PRO_BROWSER=off.
 export const browserToolEnabled = (config) => String(config?.env?.CLAUDE_PRO_BROWSER ?? '').trim().toLowerCase() !== 'off';
 
-const DESCRIPTION = `Drives a real browser (Edge, Chrome or another Chromium) through its DevTools protocol: the user's own browser, logged in as them. Use it for pages that need clicks, typing, a login or JavaScript; to read a public page, WebFetch is cheaper.
+const DESCRIPTION = `Drives a real browser. On desktop, use the built-in browser for this conversation by default. It does not share the user's external browser login. Use it for clicks, typing, a login or JavaScript; to read a public page, WebFetch is cheaper.
 
 Actions, with their fields:
 - tabs; open (url): a new tab; switch (tab: its id, or words of its title or address); navigate (url), back, forward, reload; close (tab)
@@ -37,13 +39,13 @@ Actions, with their fields:
 - steps: [{action, …}, …] runs several actions in one call and stops at the first that fails
 After actions you get what changed in the snapshot (+ added, ~ changed), or the new snapshot when the page changed a lot or is another page. A ref that is gone needs a new snapshot.
 
-- The first call connects. The user allows remote debugging once while their browser runs: the connection is kept and shared by all sessions. When no browser allows it, the error says how to turn it on.
+- Each call starts on the selected built-in tab. If there are none, use open. Within steps, use switch to follow a popup. Disconnect leaves tabs open.
+- Use an external browser only when requested or configured. Pass browser on each call to override the default; do not fall back to an external browser if the built-in one fails. External browsers (the default outside desktop) require remote debugging and may ask the user for permission.
 - Work in tabs you opened or the one the user points to: do not read or change their other tabs.
 - A login, a CAPTCHA or other human check, a code sent to the user's phone or mail, a passkey: leave it to the user. Do not try to get past it or around it, and enter no password or code they did not give you (such checks are there to keep programs out, and the account is theirs). Switch to its tab (that brings it to the front), tell the user what it asks for, then wait for them (wait with gone: a text of the check, timeout up to 600000); when that runs out, end your turn saying what is still needed.
 - Before you publish, send, buy, delete or change settings, ask, unless the user asked for exactly that.`;
 
-// The file of a tab's whole snapshot. Named by this process too: tab ids (t1, t2…) start again in every session, so
-// two sessions wrote the same file and one of them read the other's page. Files a day old go.
+// Tab ids can repeat even within one process (different conversations). Files a day old go.
 let snapshotsSwept = false;
 function snapshotFile(tab, text) {
   const dir = path.join(CONFIG_DIR, 'browser-snapshots');
@@ -56,7 +58,8 @@ function snapshotFile(tab, text) {
         try { if (Date.now() - fs.statSync(old).mtimeMs > 86_400_000) fs.rmSync(old, { force: true }); } catch { /* gone */ }
       }
     }
-    const file = path.join(dir, `${process.pid}-${tab.id}.txt`);
+    tab.snapshotId ??= randomUUID();
+    const file = path.join(dir, `${tab.snapshotId}-${tab.id}.txt`);
     fs.writeFileSync(file, text);
     return file;
   } catch { return null; }
@@ -129,9 +132,10 @@ async function step(input, ctx) {
     if (input[field] === undefined || input[field] === null || input[field] === '') throw new BrowserError(`${a} needs ${field}`);
     return input[field];
   };
-  // While an alert, confirm or prompt is open the page runs nothing else: every command would wait for it.
   const current = s.current;
-  if (current?.dialog && !['dialog', 'tabs', 'switch', 'open', 'close', 'disconnect'].includes(a)) {
+  if (s.browser?.embedded && current && !TAB_ACTIONS.has(a)) await s.attach(current);
+  // While an alert, confirm or prompt is open the page runs nothing else: every command would wait for it.
+  if (current?.dialog && a !== 'dialog' && !TAB_ACTIONS.has(a)) {
     throw new BrowserError(`a ${current.dialog.type} dialog is open (${JSON.stringify(current.dialog.message)}): answer it first with dialog (accept: true or false${current.dialog.type === 'prompt' ? ', text' : ''})`);
   }
   switch (a) {
@@ -271,12 +275,15 @@ async function run(input, ctx) {
   if (steps.some((x) => !x || typeof x !== 'object' || !x.action)) {
     return { isError: true, content: 'Each call needs an action (or steps: a list of {action, …}).' };
   }
-  if (steps.length === 1 && steps[0].action === 'disconnect' && !s.connected) return { content: 'Not connected to a browser.' };
+  const disconnect = steps.length === 1 && steps[0].action === 'disconnect';
+  if (disconnect && !s.connected) return { content: 'Not connected to a browser.' };
+  const spec = input.browser || steps.find((x) => x.browser)?.browser;
+  if (spec != null && typeof spec !== 'string') return { isError: true, content: 'browser must be a string.' };
   const out = [];
   try {
-    const target = await s.connect(input.browser || steps.find((x) => x.browser)?.browser, ctx.config?.env, (b) => {
+    const target = !disconnect && await s.connect(spec, ctx.config?.env, (b) => {
       ctx.onProgress?.(`Waiting for the user to allow remote debugging in ${b.label} ("Allow remote debugging?" → Allow)…`);
-    });
+    }, ctx.config?.sessionId);
     if (target) out.push(`Connected to ${target.label}${target.others?.length ? ` (${target.others.join(', ')} allow${target.others.length === 1 ? 's' : ''} it too: pass browser to use ${target.others.length === 1 ? 'it' : 'one of them'})` : ''}.`);
   } catch (e) {
     if (e?.name === 'AbortError') throw e;
@@ -315,7 +322,7 @@ async function run(input, ctx) {
       out.push(`(the page could not be read: ${e.message})`);
     }
   }
-  if (tab && !tab.dialog) await s.release(tab);
+  if (tab && !tab.dialog && (!s.browser.embedded || steps.some((x) => !TAB_ACTIONS.has(x.action)))) await s.release(tab);
   const text = [...s.takeNotes(), ...out].join('\n');
   const last = out.find((l) => /failed:/.test(l)) || out[out.length - 1] || '';
   return {
@@ -334,7 +341,7 @@ export function makeBrowserTool() {
       properties: {
         action: { type: 'string', enum: ACTIONS },
         steps: { type: 'array', items: { type: 'object' }, description: 'Several actions in order, each {action, …its fields}' },
-        browser: { type: 'string', description: 'edge, chrome, brave, chromium, own, or a DevTools address' },
+        browser: { type: 'string', description: 'Desktop default: built-in (auto, builtin, embedded or own). External: edge, chrome, brave, chromium, a profile directory or a DevTools address. Applies to the whole call.' },
         tab: { type: 'string', description: 'A tab id (t3), or words of its title or address' },
         url: { type: 'string' },
         ref: { type: 'string', description: 'An element ref from a snapshot (e123)' },

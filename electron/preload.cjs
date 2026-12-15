@@ -28,7 +28,7 @@ window.addEventListener('keydown', event => {
   // Ctrl+R is history search in the shell. Elsewhere it reloads the page, which ends every
   // terminal: ask first, as a stray key must not stop a dev server or a build.
   if (event.isTrusted && (event.key === 'F5' || (event.ctrlKey && !event.shiftKey && event.key.toLowerCase() === 'r')) &&
-      !event.target.closest?.('#dock .term-host')) {
+      !event.target.closest?.('#dock .term-host, #dock .browser-panel')) {
     event.preventDefault();
     if (!event.repeat && confirmReload()) location.reload();
   }
@@ -84,6 +84,16 @@ contextBridge.exposeInMainWorld('cpd', {
   confirmReload,
   openExternal: (url) => ipcRenderer.invoke('cpd:open-external', String(url || '')),
   appInfo: () => ipcRenderer.invoke('cpd:app-info'),
+  browser: {
+    action: (scope, name, value) => ipcRenderer.invoke('cpd:browser', scope, name, value),
+    layout: (scope, id, bounds) => ipcRenderer.send('cpd:browser-layout', scope, id, bounds),
+    subscribe: (notify) => {
+      if (typeof notify !== 'function') throw new TypeError('Expected listener');
+      const receive = (_, state) => notify(state);
+      ipcRenderer.on('cpd:browser-state', receive);
+      return () => ipcRenderer.removeListener('cpd:browser-state', receive);
+    },
+  },
   updates: {
     get: () => ipcRenderer.invoke('cpd:update', 'get'),
     configure: (options) => ipcRenderer.invoke('cpd:update', 'configure', options),

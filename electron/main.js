@@ -24,6 +24,7 @@ const logDir = () => path.join(app.getPath('userData'), 'logs');
 let win = null;
 let quitting = false;
 let updates;
+let browser;
 
 // This entry has no imports from the application or node_modules. A shortcut can become
 // usable before NSIS finishes copying the rest of resources/app.
@@ -77,6 +78,10 @@ function startKernel() {
   let ready;
   kernelReady = new Promise((resolve) => { ready = resolve; });
   child.on('message', (m) => {
+    if (m?.type === 'browser-command' || m?.type === 'browser-disconnect') {
+      if (child === kernel && !quitting) void browser?.receive(child, m);
+      return;
+    }
     if (m?.type === 'ready') return ready();
     if (m?.type === 'fatal') { log.write(`fatal: ${m.message}\n`); return; }
     if (m?.type === 'restart') return; // (it exits now: the exit handler starts the next one)
@@ -98,6 +103,7 @@ function startKernel() {
     }
   });
   child.on('exit', (code) => {
+    browser?.kernelGone(child);
     log.write(`--- kernel exited (${code})\n`);
     if (kernel === child) kernel = null;
     for (const [id, entry] of pending) {
@@ -164,7 +170,7 @@ function handleApp(request) {
 
 // ---------------------------------------------------------------- the window
 
-function createWindow() {
+function createWindow(createEmbeddedBrowser) {
   win = new BrowserWindow({
     width: 1360, height: 880, minWidth: 900, minHeight: 600, show: false,
     title: 'Claude Pro', backgroundColor: '#f6f5f1', autoHideMenuBar: true,
@@ -172,9 +178,11 @@ function createWindow() {
     webPreferences: { preload: path.join(ROOT, 'electron', 'preload.cjs'), contextIsolation: true, sandbox: true, nodeIntegration: false, spellcheck: false },
   });
   win.once('ready-to-show', () => win.show());
-  // links leave for the user's browser; the window stays on the app
+  browser = createEmbeddedBrowser(win);
+  // Conversation links stay in the same workspace. Other pages (e.g. provider
+  // settings) have no browser pane and keep their system-browser behaviour.
   win.webContents.setWindowOpenHandler(({ url }) => {
-    if (/^https?:\/\//i.test(url)) shell.openExternal(url);
+    if (/^https?:\/\//i.test(url) && !browser.openLink(url)) shell.openExternal(url);
     return { action: 'deny' };
   });
   win.webContents.on('will-navigate', (event, url) => {
@@ -190,7 +198,7 @@ function createWindow() {
   // (including a reload), crash or window close loses the ports.
   win.webContents.on('did-navigate', closeTerminals);
   win.webContents.on('render-process-gone', closeTerminals);
-  win.on('closed', () => { closeTerminals(); win = null; });
+  win.on('closed', () => { closeTerminals(); browser = null; win = null; });
   win.loadURL(`${ORIGIN}/`);
 }
 
@@ -275,9 +283,10 @@ app.whenReady().then(async () => {
   Menu.setApplicationMenu(null);
   protocol.handle('app', handleApp);
   updates = await setupUpdates();
+  const { createEmbeddedBrowser } = await import('./embedded-browser.js');
   if (quitting) { updates?.stop(); return; }
   startKernel();
-  createWindow();
+  createWindow(createEmbeddedBrowser);
 });
 
 // electron-updater emits this on Electron's autoUpdater right before it quits the app for the installer. The window

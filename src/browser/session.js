@@ -1,15 +1,14 @@
-// The browser the Browser tool drives: one DevTools connection per claude-pro process, kept for the whole session,
-// because a browser whose remote debugging was turned on in its settings asks the user to allow every new
-// connection. Only the tabs it works in are attached (the others, asleep ones included, are never touched: tab
-// titles come from the browser, not from the pages), and every command has a time limit.
+// One DevTools connection per Browser session: on desktop, the main process's built-in tabs;
+// for an external browser, a connection through the broker. Only tabs in use are attached.
 
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import net from 'node:net';
-import { CdpError, abortError } from './cdp.js';
+import { Cdp, CdpError, abortError } from './cdp.js';
+import { embeddedSocket, hasEmbeddedBrowser } from './embedded.js';
 import { closeRenderer } from './render.js';
-import { CONFIG_DIR } from '../config.js';
+import { CONFIG_DIR, DESKTOP } from '../config.js';
 import { runText } from '../utils/shell.js';
 import { connectShared } from './broker.js';
 import { browserExecutables } from './executables.js';
@@ -118,7 +117,11 @@ const samePath = (a, b) => {
   return process.platform === 'win32' ? x.toLowerCase() === y.toLowerCase() : x === y;
 };
 
-export const sameBrowser = (a, b) => Boolean(a && b) && ((a.dir && b.dir) ? samePath(a.dir, b.dir) : a.url === b.url);
+export function sameBrowser(a, b) {
+  if (!a || !b) return false;
+  if (a.embedded || b.embedded) return Boolean(a.embedded && b.embedded && a.scope === b.scope);
+  return (a.dir && b.dir) ? samePath(a.dir, b.dir) : a.url === b.url;
+}
 
 // A browser process's --user-data-dir ("..." around the value, or around the whole argument), or null.
 export function userDataDirOf(command) {
@@ -222,14 +225,22 @@ async function preferredTarget(preferred, w) {
   return url ? instance(preferred.name, preferred.dir, url) : null;
 }
 
-// The browser to connect to: the one used last when it is still there (see preferredTarget), else `spec` (the
-// call's browser field), else CLAUDE_PRO_BROWSER, else the first known browser that allows remote debugging, else
-// one on a profile directory of its own: always the user's, logged in as them. `spec` may also be a profile directory.
-export async function resolveBrowser(spec, env, signal, preferred = null) {
-  const wanted = String(spec || env?.CLAUDE_PRO_BROWSER || '').trim();
+// Resolve the desktop default BEFORE considering a live or remembered external connection.
+// Without a desktop bridge, keep the CLI's preference for its last browser.
+export async function resolveBrowser(spec, env, signal, preferred = null, current = null) {
+  const configured = String(env?.CLAUDE_PRO_BROWSER || '').trim();
+  const requested = String(spec || '').trim();
+  const wanted = requested || configured;
   const w = wanted.toLowerCase();
-  if (w === 'off') throw new BrowserError('the browser is turned off for claude-pro (CLAUDE_PRO_BROWSER=off)');
-  const again = await preferredTarget(preferred, String(spec || '').trim().toLowerCase());
+  if (configured.toLowerCase() === 'off' || w === 'off') throw new BrowserError('the browser is turned off for claude-pro (CLAUDE_PRO_BROWSER=off)');
+  if (spec && typeof spec === 'object') return spec; // an instance from browserInstances, never tool input
+  const desktop = DESKTOP || hasEmbeddedBrowser();
+  if (desktop && ['', 'auto', 'own', 'builtin', 'embedded'].includes(w)) {
+    return { name: 'embedded', label: 'the built-in browser', embedded: true };
+  }
+  const pick = desktop ? w : requested.toLowerCase();
+  if (current && !current.embedded && (!pick || pick === current.name || (current.dir && /[\\/]/.test(pick) && samePath(pick, current.dir)))) return current;
+  const again = await preferredTarget(preferred, pick);
   if (again) return again;
   if (w && w !== 'auto') {
     if (w === 'own') throw new BrowserError('claude-pro has no browser of its own: the agent works in the user\'s browser (edge, chrome…), where they are logged in');
@@ -357,31 +368,45 @@ class BrowserSession {
     return next;
   }
 
-  // `spec`: what the call asked for (see resolveBrowser), or an instance from browserInstances. The user's
-  // browsers are reached through the broker (broker.js), whose connection outlives this process: the user allows
-  // it once, not again at every restart and in every session. Another browser asked for is found and connected to
-  // before the one there is let go: a request for one that is not there (chrome, when only Edge allows it) cost
-  // the connection to Edge, and the user had to allow it again.
-  async connect(spec, env, onWaiting) {
-    const given = spec && typeof spec === 'object' ? spec : null;
-    if (this.connected) {
-      const w = given ? '' : String(spec || '').trim().toLowerCase();
-      if (given ? sameBrowser(given, this.browser) : (!w || w === this.browser.name || (this.browser.dir && /[\\/]/.test(w) && samePath(w, this.browser.dir)))) return null;
+  // The broker holds the user's external connection across restarts and sessions.
+  connectExternal(target, onWaiting) {
+    return connectShared(target.url, { signal: this.signal, timeoutMs: browserLimits.connectMs, onWaiting: () => onWaiting?.(target) });
+  }
+
+  async connect(spec, env, onWaiting, sessionId) {
+    const target = await resolveBrowser(spec, env, this.signal, this.preferred, this.connected ? this.browser : null);
+    if (target.embedded) {
+      // The conversation can change under the same runtime owner (/clear or /resume).
+      if (typeof sessionId !== 'string' || !sessionId.trim()) throw new BrowserError('the built-in browser needs a session id');
+      target.scope = `s:${sessionId}`;
     }
-    const target = given || await resolveBrowser(spec, env, this.signal, this.preferred);
-    if (this.connected && sameBrowser(target, this.browser)) return null; // the same one, by another name
-    const cdp = await connectShared(target.url, { signal: this.signal, timeoutMs: browserLimits.connectMs, onWaiting: () => onWaiting?.(target) });
-    this.close(); // the one before, now that the new one is there
-    this.reset();
-    this.cdp = cdp;
-    this.browser = target;
-    // the one to go back to after a reconnect or a restart (App keeps it in its restart state)
-    this.preferred = target.dir ? { name: target.name, dir: target.dir } : null;
-    cdp.on((method, params, sessionId) => this.onEvent(method, params, sessionId));
-    await cdp.send('Target.setDiscoverTargets', { discover: true }, { signal: this.signal });
-    const { targetInfos } = await cdp.send('Target.getTargets', {}, { signal: this.signal });
-    for (const t of targetInfos) this.track(t);
-    return target;
+    const reuse = this.connected && sameBrowser(target, this.browser);
+    if (reuse && !target.embedded) return null;
+    if (!reuse) {
+      const cdp = target.embedded ? new Cdp(embeddedSocket(target.scope)) : await this.connectExternal(target, onWaiting);
+      this.close(); // let go of the previous connection only once we have the new one
+      this.cdp = cdp;
+      this.browser = target;
+      this.preferred = target.dir ? { name: target.name, dir: target.dir } : null;
+      cdp.on((method, params, id) => this.onEvent(method, params, id));
+    }
+    try {
+      const opts = { signal: this.signal };
+      if (!reuse) await this.cdp.send('Target.setDiscoverTargets', { discover: true }, opts);
+      const { targetInfos, activeTargetId } = await this.cdp.send('Target.getTargets', {}, opts);
+      for (const info of targetInfos) this.track(info);
+      if (target.embedded) {
+        const live = new Set(targetInfos.map((t) => t.targetId));
+        for (const id of this.tabs.keys()) if (!live.has(id)) this.forget(id, 'was closed');
+        // Sample the user's selection once per call, not per step or on popup events.
+        // The tool attaches lazily: even an empty tabs listing must not touch a page.
+        this.current = this.tabs.get(activeTargetId) || null;
+      }
+    } catch (e) {
+      if (target.embedded) this.close(); // retry discovery next call, never probe external browsers
+      throw e;
+    }
+    return reuse ? null : target;
   }
 
   close() {
@@ -496,6 +521,7 @@ class BrowserSession {
 
   send(tab, method, params = {}, { timeoutMs = browserLimits.commandMs } = {}) {
     if (!this.connected) return Promise.reject(new BrowserError('the browser connection is closed'));
+    if (tab && this.browser.embedded && !tab.sessionId) return Promise.reject(new BrowserError(`${tab.id} is no longer attached`));
     return this.cdp.send(method, params, { sessionId: tab?.sessionId || undefined, signal: this.signal, timeoutMs });
   }
 
@@ -541,8 +567,8 @@ class BrowserSession {
     await Promise.all([
       this.send(tab, 'Page.enable'),
       this.send(tab, 'Network.enable'),
-      // the page behaves as if its window had the focus: the user is typing in the terminal
-      this.send(tab, 'Emulation.setFocusEmulationEnabled', { enabled: true }).catch(() => {}),
+      // The built-in browser has real focus shared with the user.
+      !this.browser.embedded && this.send(tab, 'Emulation.setFocusEmulationEnabled', { enabled: true }).catch(() => {}),
     ]);
     try {
       const { frameTree } = await this.send(tab, 'Page.getFrameTree');
@@ -554,6 +580,12 @@ class BrowserSession {
   // Make `tab` the one actions go to: attached, in front (a background tab may be asleep or throttled) and awake.
   async select(tab) {
     await this.attach(tab);
+    if (this.browser.embedded) {
+      // An explicit switch also reveals the selected tab if the user hid its panel.
+      await this.send(null, 'Target.activateTarget', { targetId: tab.targetId });
+      this.current = tab;
+      return;
+    }
     await this.cdp.send('Target.activateTarget', { targetId: tab.targetId }, { signal: this.signal, timeoutMs: 5000 }).catch(() => {});
     await this.send(tab, 'Page.setWebLifecycleState', { state: 'active' }, { timeoutMs: 5000 }).catch(() => {});
     this.current = tab;
@@ -876,7 +908,7 @@ class BrowserSession {
       params.clip = { x: 0, y: 0, width: size.width, height: Math.min(size.height, 10_000), scale: 1 };
       params.captureBeyondViewport = true;
     }
-    await this.cdp.send('Target.activateTarget', { targetId: tab.targetId }, { signal: this.signal, timeoutMs: 5000 }).catch(() => {});
+    if (!this.browser.embedded) await this.cdp.send('Target.activateTarget', { targetId: tab.targetId }, { signal: this.signal, timeoutMs: 5000 }).catch(() => {});
     const { data } = await this.send(tab, 'Page.captureScreenshot', params, { timeoutMs: 30_000 });
     return data;
   }

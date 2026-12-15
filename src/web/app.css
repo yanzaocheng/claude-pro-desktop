@@ -818,7 +818,7 @@ details.proj > div { padding: 0 0 6px 18px; }
 @media (min-width: 861px) { .app.side-collapsed.dock-open { grid-template-columns: minmax(0, 1fr) var(--dock-w, 42vw); } }
 .dock { display: none; position: relative; min-width: 0; min-height: 0; flex-direction: column; background: var(--main-bg); border-left: 1px solid var(--line); }
 .app.dock-open .dock { display: flex; }
-.app.dock-open [data-show-terminal] { display: none; }
+.app.dock-open :is([data-show-terminal], [data-show-browser]) { display: none; }
 .dock-resize { position: absolute; z-index: 5; left: -4px; top: 0; bottom: 0; width: 8px; cursor: col-resize; touch-action: none; }
 .dock-resize:hover, .dock-resize.dragging { background: linear-gradient(to right, transparent 3px, var(--accent-line) 3px, var(--accent-line) 5px, transparent 5px); }
 body.dock-dragging { cursor: col-resize; user-select: none; }
@@ -830,10 +830,40 @@ body.dock-dragging iframe, body.dock-dragging .xterm, body.dock-dragging .cm-edi
 .dock-head .icon-btn[aria-pressed="true"] { color: var(--text); }
 .dock-head [data-h=terminal][aria-pressed="true"] { background: var(--active); }
 .dock-head .icon-btn:disabled { opacity: .35; cursor: default; background: none; }
+.dock-mode { display: inline-flex; align-items: center; gap: 5px; flex: none; height: 30px; margin: 0 4px 0 8px; padding: 0 9px; border: 1px solid var(--line); border-radius: 8px; font: 13px var(--font); background: var(--surface); color: var(--text-2); cursor: pointer; }
+.dock-mode:hover:not(:disabled) { background: var(--hover); color: var(--text); }
+.dock-mode[hidden], .dock-mode:disabled { display: none; }
+.dock-head:has(.dock-mode[aria-pressed=true]) .dock-title { font: 600 14px var(--font); color: var(--text); direction: ltr; }
 .dock-body { position: relative; flex: 1; min-height: 0; }
 .dock-toggle[aria-pressed="true"] { background: var(--active); color: var(--text); }
 .chat-tools { display: flex; gap: 4px; position: absolute; z-index: 5; top: 12px; right: 16px; }
 .chat-page { position: relative; }
+
+/* The web page itself is a native view positioned over .browser-viewport (dock-browser.js). */
+.dock:has(.browser-panel:not([hidden])) .dock-resize { left: -8px; }
+.dock:has(.browser-panel:not([hidden])) .dock-resize:is(:hover, .dragging) { background: linear-gradient(to right, transparent 6px, var(--accent-line) 6px); }
+.browser-panel { position: absolute; inset: 0; display: flex; flex-direction: column; overflow: hidden; background: var(--main-bg); }
+.browser-panel[hidden], .browser-panel [hidden] { display: none; }
+.browser-strip, .browser-bar { display: flex; flex: none; align-items: center; gap: 2px; border-bottom: 1px solid var(--line); }
+.browser-strip { height: 38px; padding: 0 6px; background: var(--surface-2); }
+.browser-panel .icon-btn { width: 28px; height: 28px; padding: 0; }
+.browser-panel .icon-btn:disabled { background: none; opacity: .4; cursor: default; }
+.browser-tabs { display: flex; min-width: 0; overflow-x: auto; scrollbar-width: none; gap: 3px; }
+.browser-tab { display: flex; align-items: center; flex: 0 1 188px; gap: 5px; height: 30px; min-width: 94px; max-width: 188px; padding: 0 5px 0 10px; border-radius: 7px; cursor: pointer; color: var(--muted); user-select: none; font-size: 12.5px; }
+.browser-tab:hover { color: var(--text); background: var(--hover); }
+.browser-tab[aria-selected=true] { background: var(--surface); color: var(--text); box-shadow: inset 0 0 0 1px var(--line-strong); }
+.browser-tab:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
+.browser-tab > span { flex: 1; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.browser-tab .icon-btn { width: 20px; height: 20px; border-radius: 5px; }
+.browser-tab.loading::before { content: ""; width: 10px; height: 10px; flex: none; border-radius: 50%; border: 1.5px solid var(--accent-line); border-top-color: var(--accent); animation: pair-spin .8s linear infinite; }
+.browser-bar { padding: 7px 10px 7px 6px; }
+.browser-address { flex: 1; min-width: 0; margin-left: 4px; padding: 5px 10px; font: 13px/20px var(--font); }
+.browser-notice:not(:empty) { flex: none; padding: 4px 12px; font-size: 12.5px; color: var(--muted); overflow-y: auto; max-height: 5em; overflow-wrap: anywhere; }
+.browser-notice.error { color: var(--danger); background: var(--danger-soft); }
+.browser-viewport { flex: 1; min-height: 0; overflow: hidden; }
+.browser-blank { display: flex; flex-direction: column; align-items: center; gap: 8px; max-width: 360px; margin: 0 auto; padding: min(18vh, 120px) 24px 0; text-align: center; color: var(--muted); font-size: 13px; line-height: 1.8; text-wrap: pretty; }
+.browser-blank svg { width: 42px; height: 42px; margin-bottom: 6px; color: var(--accent); }
+.browser-blank strong { font-size: 16px; color: var(--text); }
 
 /* the workbench: tree | editors over terminals */
 .wb { position: absolute; inset: 0; display: flex; min-height: 0; container: wb / inline-size; }
@@ -1003,6 +1033,7 @@ body.dock-dragging iframe, body.dock-dragging .xterm, body.dock-dragging .cm-edi
   .app.dock-open { grid-template-columns: 1fr; }
   .dock { position: fixed; z-index: 46; inset: 0; height: var(--visible-height, 100dvh); border-left: 0; padding: env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left); }
   .dock-resize { display: none; }
+  .app.dock-open ~ .modal-back { z-index: 50; }
   .wb-tab-x { opacity: 1; }
   .chat-tools { top: max(10px, env(safe-area-inset-top)); right: 10px; }
 }
@@ -1014,7 +1045,12 @@ body.dock-dragging iframe, body.dock-dragging .xterm, body.dock-dragging .cm-edi
   .composer-left { flex: 0 1 auto; }
   .chat-log { padding: 20px 16px; }
   .chat-head, .chat-foot { padding-left: 16px; padding-right: 16px; }
+  .chat-head:has([data-show-browser]) { gap: 4px; }
   .chat-page > .chat-composer { padding: 0 14px; }
+}
+@container main (max-width: 420px) {
+  .chat-head:has([data-show-browser]) { gap: 1px; padding-right: 6px; }
+  .chat-head:has([data-show-browser]) .icon-btn { width: 30px; padding: 0; }
 }
 /* 在对话中查找 (find.js): a box under the conversation's header; the places marked with the browser's highlights */
 .find-bar { position: absolute; z-index: 8; top: 64px; right: 24px; display: flex; align-items: center; gap: 2px; padding: 4px 4px 4px 10px; border: 1px solid var(--line-strong); border-radius: 10px; background: var(--surface); box-shadow: var(--shadow-lg); }
