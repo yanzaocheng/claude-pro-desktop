@@ -204,6 +204,13 @@ export function serve(dir = CONFIG_DIR) {
         client.write({ t: 'status', pid: process.pid, upstreams: [...upstreams.values()].map((u) => ({ url: u.url, sessions: u.clients.size, opens: u.opens, allowed: u.allowed, open: u.open })) });
         return sock.end();
       }
+      // the program this runs is about to be replaced (stopBroker: an update of the desktop app)
+      if (msg.t === 'quit') {
+        client.write({ t: 'bye' });
+        sock.end();
+        setTimeout(() => process.exit(0), 20);
+        return;
+      }
       if (!onThisComputer(msg.url)) return refuse('only a browser on this computer');
       let u = upstreams.get(msg.url);
       if (!u) {
@@ -349,6 +356,27 @@ export async function connectShared(url, opts = {}) {
     return Cdp.connect(url, opts);
   }
   return new Cdp(socket);
+}
+
+// Asks the running broker to exit and waits up to `timeoutMs` for its process to end: true once it has. The desktop
+// app does this before an update, whose installer replaces the program the broker runs (as the app itself); its
+// browser connections end with it. Only through the pipe, with the token: never by a pid that may be another
+// program's by now.
+export async function stopBroker({ dir = CONFIG_DIR, timeoutMs = 1500 } = {}) {
+  const state = readState(dir);
+  if (!state?.pipe || !state.token) return false;
+  let sock;
+  try { sock = await dial(state.pipe); } catch { return false; } // none running
+  sock.on('error', () => {});
+  sock.on('data', () => {});
+  sock.write(`${JSON.stringify({ t: 'quit', token: state.token, protocol: PROTOCOL })}\n`);
+  // (on a Windows pipe the far end's close does not always reach this side: watch the process instead)
+  try {
+    for (const until = Date.now() + timeoutMs; Date.now() < until; await sleep(50)) {
+      try { process.kill(state.pid, 0); } catch { return true; }
+    }
+    return false;
+  } finally { sock.destroy(); }
 }
 
 // What the broker holds (for tests and diagnosis): {pid, upstreams: [{url, sessions, opens, allowed, open}]}, or

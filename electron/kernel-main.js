@@ -6,6 +6,7 @@
 import { makeRequest, ShimResponse } from '../src/desktop/http-shim.js';
 import { startConsole } from '../src/desktop/console.js';
 import { createUpdateGate } from './kernel-update.js';
+import { stopBroker } from '../src/browser/broker.js';
 
 const port = process.parentPort;
 const updates = createUpdateGate((message) => port.postMessage(message));
@@ -51,6 +52,10 @@ port.on('message', async (event) => {
         new Promise((r) => setTimeout(r, 1000)),
       ]);
     } catch { /* ending anyway */ }
+    // What this process started ends with it (Electron keeps its children in a job), except the browser broker,
+    // which is detached to outlive restarts. For an update it goes: the installer replaces the program it runs as;
+    // otherwise it stays, keeping the user's browser connected for next time.
+    if (m.update) await stopBroker().catch(() => {});
     process.exit(0);
     return;
   }

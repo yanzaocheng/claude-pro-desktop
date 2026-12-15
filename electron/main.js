@@ -2,7 +2,7 @@
 // talks to the kernel. Nothing listens on a port: /api/ requests are passed to the kernel as messages, its answers
 // (JSON, files, server-sent event streams) come back as a stream.
 
-import { app, BrowserWindow, Menu, Notification, dialog, ipcMain, protocol, shell, utilityProcess } from 'electron';
+import { app, autoUpdater, BrowserWindow, Menu, Notification, dialog, ipcMain, protocol, shell, utilityProcess } from 'electron';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -280,14 +280,33 @@ app.whenReady().then(async () => {
   createWindow();
 });
 
+// electron-updater emits this on Electron's autoUpdater right before it quits the app for the installer. The window
+// goes at once and the installer shows nothing: say that it comes back by itself.
+let updateQuit = false;
+autoUpdater.on('before-quit-for-update', () => {
+  updateQuit = true;
+  try {
+    if (Notification.isSupported()) new Notification({ title: 'Claude Pro 正在更新', body: '安装完成后会自动重新打开，通常只需几秒。', silent: true }).show();
+  } catch { /* no notification: the update goes on */ }
+});
+
 app.on('window-all-closed', () => app.quit());
-app.on('before-quit', () => {
+// The app quits once the kernel has written what is still buffered and, for an update, ended the browser broker: it
+// runs as this program, detached, and the installer waits for every process of it to end. At most 3 s; the window
+// goes at once.
+let kernelStopping = false;
+app.on('before-quit', (event) => {
   quitting = true;
   closeTerminals();
   updates?.stop();
-  if (kernel) {
-    const k = kernel;
-    k.postMessage({ type: 'shutdown' });
-    setTimeout(() => { try { k.kill(); } catch { /* gone */ } }, 1500);
-  }
+  const k = kernel;
+  if (!k || kernelStopping) return;
+  kernelStopping = true;
+  event.preventDefault();
+  win?.hide();
+  let timer = null;
+  const finish = () => { clearTimeout(timer); k.off('exit', finish); app.quit(); };
+  timer = setTimeout(() => { try { k.kill(); } catch { /* gone */ } finish(); }, 3000);
+  k.once('exit', finish);
+  try { k.postMessage({ type: 'shutdown', update: updateQuit }); } catch { finish(); }
 });

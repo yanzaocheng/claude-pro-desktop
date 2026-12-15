@@ -5,6 +5,7 @@
 import { _electron as electron } from 'playwright';
 import fs from 'node:fs';
 import path from 'node:path';
+import { execFileSync } from 'node:child_process';
 import { startFakeModel } from './fake-model.mjs';
 
 const root = path.resolve(import.meta.dirname, '..', '..');
@@ -86,6 +87,19 @@ try {
   console.error(e.stack || e);
 } finally {
   await app.close().catch(() => {});
+  // The REPL's interpreter runs as the app itself and must end with it (an update's installer waits for every process
+  // of the app): it does, as a child of the kernel's job. A guard against starting it detached one day.
+  if (ok && process.platform === 'win32') {
+    // (not this PowerShell itself, whose command line holds both patterns)
+    const cmd = `@(Get-CimInstance Win32_Process | Where-Object { $_.ProcessId -ne $PID -and $_.CommandLine -like '*claude-pro-repl-node-*' -and $_.CommandLine -like '*${userData.replaceAll("'", "''")}*' }).Count`;
+    let left = '';
+    for (let i = 0; i < 10 && left !== '0'; i++) {
+      left = execFileSync('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', cmd], { encoding: 'utf8' }).trim();
+      if (left !== '0') await new Promise((r) => setTimeout(r, 300));
+    }
+    console.log(JSON.stringify({ replProcessesAfterQuit: left }));
+    ok = left === '0';
+  }
   model.close();
   if (!ok) console.error('kernel log:\n' + (fs.existsSync(path.join(userData, 'logs', 'kernel.log')) ? fs.readFileSync(path.join(userData, 'logs', 'kernel.log'), 'utf8').slice(-3000) : '(none)'));
   console.log(ok ? 'PASS chat' : 'FAIL chat');
