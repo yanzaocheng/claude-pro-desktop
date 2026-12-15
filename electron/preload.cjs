@@ -14,6 +14,7 @@ window.addEventListener('click', event => {
 // A real workbench action creates a single private channel. No global write-by-id
 // API: only the pane which opened this terminal can send keystrokes to it.
 let terminalGesture = false;
+let liveTerminals = 0;
 function allowTerminal(event) {
   if (!event.isTrusted) return;
   terminalGesture = true;
@@ -24,21 +25,33 @@ window.addEventListener('click', event => {
 }, true);
 window.addEventListener('keydown', event => {
   if (!event.repeat && event.ctrlKey && !event.altKey && event.code === 'Backquote') allowTerminal(event);
-  // Ctrl+R is history search in the shell. Don't reload and kill every PTY.
+  // Ctrl+R is history search in the shell. Elsewhere it reloads the page, which ends every
+  // terminal: ask first, as a stray key must not stop a dev server or a build.
   if (event.isTrusted && (event.key === 'F5' || (event.ctrlKey && !event.shiftKey && event.key.toLowerCase() === 'r')) &&
       !event.target.closest?.('#dock .term-host')) {
     event.preventDefault();
-    location.reload();
+    if (!event.repeat && confirmReload()) location.reload();
   }
 }, true);
+
+function confirmReload() {
+  return !liveTerminals || confirm(`刷新页面会结束正在运行的 ${liveTerminals} 个终端及其中的程序。确定刷新？`);
+}
 
 function openProjectTerminal(cwd, cols, rows, notify) {
   if (!terminalGesture || typeof notify !== 'function' || typeof cwd !== 'string') return null;
   terminalGesture = false;
   const { port1, port2 } = new MessageChannel();
+  let live = true;
+  liveTerminals++;
+  const end = () => {
+    if (live) liveTerminals--;
+    live = false;
+    port1.close();
+  };
   port1.onmessage = ({ data }) => {
     notify(data);
-    if (data.type !== 'data') port1.close();
+    if (data.type !== 'data') end();
   };
   ipcRenderer.postMessage('cpd:project-terminal', { cwd, cols, rows }, [port2]);
   return {
@@ -53,7 +66,7 @@ function openProjectTerminal(cwd, cols, rows, notify) {
     },
     ack: length => port1.postMessage({ type: 'ack', length }),
     resize: (cols, rows) => port1.postMessage({ type: 'resize', cols, rows }),
-    close: () => port1.close(),
+    close: end,
   };
 }
 
@@ -67,6 +80,8 @@ contextBridge.exposeInMainWorld('cpd', {
   // show a file or folder in the file manager
   reveal: (path) => ipcRenderer.invoke('cpd:reveal', String(path || '')),
   openProjectTerminal,
+  // before a reload the page asks for itself (it ends every terminal)
+  confirmReload,
   openExternal: (url) => ipcRenderer.invoke('cpd:open-external', String(url || '')),
   appInfo: () => ipcRenderer.invoke('cpd:app-info'),
   updates: {

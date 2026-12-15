@@ -90,7 +90,7 @@ function noteServerCode(p) {
   const el = document.createElement("div");
   el.className = "reload-note"; // (not .toast: toast() reuses and removes that one)
   el.innerHTML = `Claude Pro 已更新到 v${esc(p.version)}：<button type="button" class="button small" data-reload>刷新页面</button>`;
-  el.querySelector("[data-reload]").addEventListener("click", () => location.reload());
+  el.querySelector("[data-reload]").addEventListener("click", () => { if (window.cpd?.confirmReload?.() ?? true) location.reload(); });
   document.body.appendChild(el);
 }
 let pingTick = 0;

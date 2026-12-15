@@ -20,7 +20,11 @@ parent.once('message', ({ data: spec }) => {
     parent.postMessage({ type: 'data', data });
   });
   proc.on('error', fail);
-  proc.onExit(({ exitCode }) => parent.postMessage({ type: 'exit', code: exitCode }));
+  // node-pty reports a failed CreateProcess as an exit, before the shell ever got a PID.
+  proc.onExit(({ exitCode }) => {
+    if (proc.pid) parent.postMessage({ type: 'exit', code: exitCode });
+    else fail();
+  });
   parent.on('message', ({ data: msg }) => {
     try {
       if (msg.type === 'input' && typeof msg.data === 'string' && msg.data.length <= 65536) proc.write(msg.data);

@@ -29,6 +29,8 @@ function startScreen(pane, cwd, ended) {
     fontFamily: getComputedStyle(document.documentElement).getPropertyValue("--mono").trim(),
     fontSize: 13, lineHeight: 1.2, cursorBlink: true, scrollback: 5000, theme: theme(), allowProposedApi: true,
     windowsPty: { backend: "conpty" },
+    // links a program prints as OSC 8: Ctrl+click opens http(s) in the browser, like the plain ones
+    linkHandler: { activate: (event, url) => { if (event.ctrlKey && /^https?:\/\//i.test(url)) window.cpd.openExternal(url); } },
   });
   const fit = new FitAddon();
   term.loadAddon(fit);

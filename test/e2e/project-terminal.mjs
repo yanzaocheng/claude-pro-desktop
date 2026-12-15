@@ -99,6 +99,16 @@ try {
   await page.keyboard.press('Control+c');
   await enter("'res'+'umed: '+$PID");
   await rows.filter({ hasText: `resumed: ${first}` }).waitFor();
+  // Outside the terminal F5 reloads the page, which would end every shell: it asks first.
+  await composer.click();
+  let asked = '';
+  page.once('dialog', dialog => { asked = dialog.message(); dialog.dismiss(); });
+  await page.keyboard.press('F5');
+  await page.waitForTimeout(300);
+  assert.match(asked, /1 个终端/);
+  await terminal.click(); await hidden();
+  await terminal.click(); await focused();
+  assert.equal(await probe(project), first);
 
   const split = wb.locator('.wb-hsplit');
   await split.hover();

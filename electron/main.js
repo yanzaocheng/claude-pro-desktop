@@ -202,7 +202,7 @@ ipcMain.on('cpd:project-terminal', async (event, { cwd, cols, rows } = {}) => {
   const [port] = event.ports;
   if (!port) return;
   const session = {
-    port, closed: false,
+    port, closed: false, ready: false, queue: [],
     close(message) {
       if (this.closed) return;
       this.closed = true;
@@ -219,10 +219,16 @@ ipcMain.on('cpd:project-terminal', async (event, { cwd, cols, rows } = {}) => {
   }
   if (terminals.size >= 12) return fail('最多同时运行 12 个终端，请先结束一个终端。');
   terminals.add(session);
+  // Receive at once, so a tab closed while PowerShell is starting stops it. Keystrokes typed
+  // meanwhile wait for the PTY (connectTerminal). The page's cwd is checked there; the page
+  // itself is no security boundary, so it is not asked again which workspace is shown.
+  port.on('message', ({ data }) => {
+    if (session.ready) session.worker.postMessage(data);
+    else if (session.queue.length < 256) session.queue.push(data);
+  });
   port.once('close', () => session.close());
+  port.start();
   try {
-    const current = await event.sender.executeJavaScript('import("/js/dock.js").then(m => m.dockWorkspace())');
-    if (!cwd || current !== cwd) return fail('当前工作区已切换，请重新打开终端。');
     const { connectTerminal } = await import('./project-terminal.js');
     await connectTerminal(utilityProcess, session, cwd, cols, rows).catch(error => fail(error.message));
   } catch { fail('无法打开项目终端，请重试。'); }

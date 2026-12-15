@@ -1,8 +1,9 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { EventEmitter } from 'node:events';
 import fs from 'node:fs';
 import path from 'node:path';
-import { openProjectTerminal } from '../electron/project-terminal.js';
+import { connectTerminal, openProjectTerminal } from '../electron/project-terminal.js';
 
 const win = process.platform === 'win32';
 function folder(t) {
@@ -33,7 +34,7 @@ test('the directory is data, never a shell command; launcher errors do not leak 
     assert.ok(path.isAbsolute(exe));
     assert.equal(path.basename(exe), 'powershell.exe');
     assert.ok(!args.join(' ').includes(path.basename(dir)));
-    assert.deepEqual(args.slice(0, -1), ['-NoLogo', '-NoProfile', '-NoExit', '-Command']);
+    assert.deepEqual(args.slice(0, -1), ['-NoLogo', '-NoExit', '-Command']); // the user's $PROFILE loads, as in VS Code
     assert.match(args.at(-1), /Set-Location -LiteralPath \$env:CPD_TERMINAL_CWD/);
     assert.match(args.at(-1), /Remove-Item Env:CPD_TERMINAL_CWD/);
     assert.equal(options.cwd, path.dirname(exe));
@@ -44,4 +45,45 @@ test('the directory is data, never a shell command; launcher errors do not leak 
   });
   assert.equal(calls, 1);
   await assert.rejects(openProjectTerminal(dir, () => { throw Error('private details'); }), /^Error: 无法启动 PowerShell/);
+});
+
+// main.js's session for one tab, with a simulated utility process
+function tab(closed = false) {
+  const posted = [], sent = [];
+  const worker = Object.assign(new EventEmitter(), { postMessage: m => sent.push(m), kill() {} });
+  const session = { closed, ready: false, queue: [], port: { postMessage: m => posted.push(m) },
+    close(message) { this.closed = true; this.last = message; } };
+  const utility = { forks: 0, fork: () => { utility.forks++; return worker; } };
+  return { session, worker, utility, posted, sent };
+}
+
+test('keystrokes typed while PowerShell starts reach it once it is ready', { skip: !win }, async t => {
+  const { session, worker, utility, posted, sent } = tab();
+  session.queue.push({ type: 'input', data: 'dir\r' });
+  await connectTerminal(utility, session, folder(t), 90, 30);
+  assert.equal(sent.length, 1);
+  assert.equal(sent[0].cols, 90);
+  assert.equal(sent[0].rows, 30);
+  worker.emit('message', { type: 'ready' });
+  assert.equal(session.ready, true);
+  assert.deepEqual(sent.slice(1), [{ type: 'input', data: 'dir\r' }]);
+  assert.deepEqual(session.queue, []);
+  worker.emit('message', { type: 'data', data: 'PS> ' });
+  assert.deepEqual(posted, [{ type: 'data', data: 'PS> ' }]);
+  worker.emit('message', { type: 'exit', code: 7 });
+  assert.deepEqual(session.last, { type: 'exit', code: 7 });
+});
+
+test('a folder removed after the check is reported as such, not as an exit code', { skip: !win }, async t => {
+  const { session, worker, utility } = tab();
+  await connectTerminal(utility, session, folder(t), 80, 24);
+  worker.emit('message', { type: 'exit', code: 0x43504400 });
+  assert.equal(session.last.type, 'error');
+  assert.match(session.last.error, /项目目录不存在/);
+});
+
+test('a tab closed before the folder check finished never starts PowerShell', { skip: !win }, async t => {
+  const { session, utility } = tab(true);
+  await connectTerminal(utility, session, folder(t), 80, 24);
+  assert.equal(utility.forks, 0);
 });
