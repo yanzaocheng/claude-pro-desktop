@@ -9,6 +9,7 @@ Object.assign(process.env, { CLAUDE_PRO_CONFIG_DIR: cwd, CLAUDE_PRO_GATEWAY_URL:
 after(() => fs.rmSync(cwd, { recursive: true, force: true }));
 const { Agent, repairToolResults, normalizeMessages } = await import('../src/core/agent.js');
 const { SessionStore } = await import('../src/core/session.js');
+const { activeRun, TaskRun, TaskLimit } = await import('../src/core/task-run.js');
 const { loadConfig } = await import('../src/config.js');
 // The io a session without a screen gives the agent (as claude-pro's print mode did): the conversation goes to `store`.
 const storeIo = (store) => ({
@@ -112,4 +113,52 @@ test('receipt failure prevents a mutating command', async () => {
   const { results } = await a.runTools([calls[0]]);
   assert.equal(started, false);
   assert.match(results[0].content, /Cannot record/);
+});
+
+test('explicit long-task continuation preserves receipts, spent budget and the original deadline', async () => {
+  const store = new SessionStore(cwd);
+  const cfg = { sessionId: store.id, effort: 'persistent', persistentBudgetUsd: 8, clearAfterIdle: false, model: config.model,
+    gatewayUrl: config.gatewayUrl, compactWindow: () => 100000 };
+  const task = TaskRun.start(cfg);
+  task.charge(3.5);
+  store.message(prompt);
+  store.message(assistant);
+  store.toolStep(0, 'First', { content: 'already done' });
+  store.toolStep(1, 'Next');
+  store.setPendingRun(task);
+  await store.flush();
+  const loaded = await SessionStore.loadAsync(store.file);
+  assert.deepEqual(loaded.meta.pendingRun, task.snapshot());
+  const restored = new SessionStore(cwd, store.id);
+  restored.pendingRun = loaded.meta.pendingRun;
+  let requests = 0;
+  const a = new Agent({ config: cfg, cwd, io: { ...storeIo(() => restored), store: restored },
+    tools: [], model: cfg.model, systemPrompt: 'test' });
+  a.messages = loaded.messages;
+  a.callModel = async () => {
+    requests++;
+    assert.deepEqual(activeRun().task.snapshot(), task.snapshot());
+    const reminders = a.messages.at(-1).content.map(b => b.text).join('\n');
+    assert.match(reminders, /unknown effects/);
+    assert.ok(reminders.includes(new Date(task.deadline).toISOString()));
+    assert.equal(a.messages.at(-2).content[0].content, 'already done');
+    assert.equal(a.messages.at(-2).content[1].is_error, true);
+    return { stopReason: 'end_turn', message: { role: 'assistant', content: [{ type: 'text', text: 'done' }] } };
+  };
+  cfg.persistentBudgetUsd = 11;
+  assert.equal(requests, 0);
+  await a.run('继续');
+  assert.equal(requests, 1);
+  assert.equal((await SessionStore.loadAsync(store.file)).meta.pendingRun, null);
+  for (const patch of [{ deadline: Date.now() - 1 }, { spent: 8 }, { limit: -1 }, { sessionId: 'another' }]) {
+    restored.pendingRun = { ...task.snapshot(), ...patch };
+    await assert.rejects(a.run('resume'), TaskLimit);
+  }
+  assert.equal(requests, 1);
+  a.callModel = async () => {
+    assert.notEqual(activeRun().task.id, task.id);
+    return { stopReason: 'end_turn', message: { role: 'assistant', content: [{ type: 'text', text: 'new' }] } };
+  };
+  await a.run('另一个问题');
+  assert.equal(restored.pendingRun, null);
 });

@@ -32,6 +32,20 @@ export class TaskRun {
     return new TaskRun({ sessionId: config.sessionId, ...(persistent ? { deadline: Date.now() + DAY, limit: config.persistentBudgetUsd || 10 } : {}) });
   }
 
+  // A continuation is not a new 24h window. Never expand the original budget.
+  static resume(saved, config) {
+    if (config.effort !== 'persistent' || !saved || !config.sessionId || saved.sessionId !== config.sessionId ||
+        typeof saved.id !== 'string' || !/^[a-f0-9-]{36}$/.test(saved.id) ||
+        !Number.isSafeInteger(saved.deadline) || saved.deadline <= 0 || saved.deadline > Date.now() + DAY ||
+        !Number.isFinite(saved.limit) || saved.limit <= 0 || !Number.isFinite(saved.spent) || saved.spent < 0) {
+      throw new TaskLimit('原长任务的预算或会话无法确认，请检查设置并明确发起新任务。');
+    }
+    const { id, sessionId, deadline, spent } = saved;
+    const task = new TaskRun({ id, sessionId, deadline, spent, limit: Math.min(saved.limit, config.persistentBudgetUsd || 10) });
+    task.check();
+    return task;
+  }
+
   snapshot() {
     const { id, deadline, limit, spent, sessionId } = this;
     return { id, deadline, limit, spent, sessionId };

@@ -13,7 +13,7 @@ export const modelTag = (model) => `${model?.provider ? `${model.provider}/` : '
 export function modelInfo(config) {
   const model = config.model;
   // What the requests carry: the nearest level the model takes (none goes out as low on gpt-6.1-sol, ultra as max on Claude).
-  const sent = effortToSend(config, model, config.effort);
+  const sent = config.effort === 'adaptive' ? 'adaptive' : effortToSend(config, model, config.effort);
   const effort = sent && effortSupported(model, config) ? sent : null;
   return { model: modelTag(model), effort };
 }

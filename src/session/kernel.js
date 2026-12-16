@@ -27,6 +27,7 @@ import { buildCommands, shortcutsHelp } from '../ui/commands.js';
 import { createRuntime } from '../core/runtime.js';
 import { SessionStore, firstUserText } from '../core/session.js';
 import { SessionControl } from '../core/session-control.js';
+import { activeRun } from '../core/task-run.js';
 import { sweepShells } from '../core/shells.js';
 import { estimateTokens, messageTokens } from '../core/context-meter.js';
 import { TOPIC_TITLE_SYSTEM, topicTitlePrompt } from '../core/prompts.js';
@@ -162,6 +163,8 @@ export class SessionKernel {
     this.runtime.config.onCost = (usd) => {
       this.cost += usd;
       this.store.setCost(this.cost);
+      const run = activeRun()?.task;
+      if (run && this.store.pendingRun?.id === run.id) this.store.setPendingRun(run);
       this.changed();
     };
     this.commands = buildCommands(this);
@@ -761,6 +764,10 @@ export class SessionKernel {
     this.seedOutput = [];
     this.store = new SessionStore(this.cwd, id);
     this.store.onError = this.storeError;
+    const pending = loaded.meta?.pendingRun;
+    if (pending?.sessionId === id && Number.isFinite(pending.spent) && Number.isFinite(pending.limit) &&
+        Number.isSafeInteger(pending.deadline)) this.store.pendingRun = pending;
+    this.agent.lastTransport = this.agent.lastFallback = this.agent.usageModel = null;
     this.runtime.trace?.setSessionId(id);
     this.topic = loaded.topic;
     this.customTitle = loaded.name;
@@ -779,6 +786,7 @@ export class SessionKernel {
     this.agent.restoreFileState(loaded.messages, loaded.times);
     this.agent.lastActivityAt = loaded.lastAt; // a long pause before this turn clears old tool results, as it would have
     this.agent.lastContextTokens = messageTokens(loaded.messages);
+    this.agent.tokensSinceUsage = 0;
     // Continue behind the system prompt the conversation had (and its cache), not a freshly built one.
     this.store.systemPrompt = loaded.systemPrompt;
     this.store.promptCode = loaded.promptCode;

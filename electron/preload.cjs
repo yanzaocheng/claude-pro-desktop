@@ -70,6 +70,11 @@ function openProjectTerminal(cwd, cols, rows, notify) {
   };
 }
 
+// Keyboard events in the native guest never reach the host's fullscreen element.
+ipcRenderer.on('cpd:browser-escape', () => {
+  if (document.fullscreenElement?.matches('.browser-panel')) document.exitFullscreen().catch(() => {});
+});
+
 contextBridge.exposeInMainWorld('cpd', {
   desktop: true,
   platform: process.platform,

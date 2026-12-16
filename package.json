@@ -1,7 +1,7 @@
 {
   "name": "claude-pro-desktop",
   "productName": "Claude Pro",
-  "version": "0.1.11",
+  "version": "0.1.12",
   "description": "claude-pro 的桌面客户端（Electron）：所有操作都在窗口里完成",
   "author": "yzc",
   "license": "MIT",

@@ -11,7 +11,7 @@ import {
 import { connectedProviders } from '../../providers/providers.js';
 import { gatewayLogin, fetchGatewayAccount } from '../../providers/gateway.js';
 import { effortSupported } from '../../providers/api.js';
-import { webModelChoices, effortChoices as sessionEfforts, shownEffort } from '../../providers/choices.js';
+import { webModelChoices, effortChoices as sessionEfforts, effortMenu, shownEffort } from '../../providers/choices.js';
 import { VALID_PROMPT_ID, activePromptSummary, promptOptionsList } from '../../core/prompts.js';
 import { setArchived, archivedSessions, sessionOpenIn } from '../../core/session.js';
 import {
@@ -178,7 +178,7 @@ async function newSessionOptions(url) {
   const prompt = activePromptSummary(cwd, { id: config.promptOverride });
   const base = { model: config.modelSpec, effort, effortSupported: supported, modelChoice: config.modelOverride || 'default', prompt };
   if (kind === 'models') return { ...base, models: await webModelChoices(config) };
-  if (kind === 'efforts') return { ...base, efforts: (await sessionEfforts(config, { cached: true })).levels.map((e) => ({ value: e, label: e, current: e === effort })) };
+  if (kind === 'efforts') return { ...base, efforts: effortMenu(await sessionEfforts(config, { cached: true }), effort) };
   if (kind === 'prompts') return { ...base, prompts: promptOptionsList(cwd, { id: config.promptOverride }) };
   return base;
 }

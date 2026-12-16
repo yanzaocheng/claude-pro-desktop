@@ -8,7 +8,7 @@ import { modelInfo } from '../ui/render.js';
 import { CONFIG_DIR } from '../config.js';
 import { messageTokens } from '../core/context-meter.js';
 import { hasShellHistory } from '../core/shells.js';
-import { webModelChoices, effortChoices, shownEffort } from '../providers/choices.js';
+import { webModelChoices, effortChoices, effortMenu, shownEffort } from '../providers/choices.js';
 import { listDirectory, recentDirectories } from '../utils/dirs.js';
 import { formatClock } from '../providers/ratelimit.js';
 import { estimateTokens, INTERRUPT_MESSAGE } from '../core/agent.js';
@@ -44,6 +44,23 @@ export function remoteImages(images) {
 
 export { shownEffort };
 
+// Only identifiers and counters belong on the live feed. In particular, never copy a transport,
+// upstream error, config or TaskRun wholesale. Model ids can include a provider namespace.
+const tag = (v) => typeof v === 'string' && /^[\w.-]{1,64}$/.test(v) && !/^sk-/i.test(v) ? v : null;
+const modelId = (v) => typeof v === 'string' && v.length <= 200 && !/(?:^|\/)sk-|:\//i.test(v)
+  && /^[\w-][\w.:@+-]*(?:\/[\w-][\w.:@+-]*)*$/.test(v) ? v : null;
+const metric = (v) => Number.isFinite(v) && v >= 0 ? v : null;
+function transportStatus(last) {
+  if (!last) return null;
+  return {
+    provider: tag(last.provider), model: modelId(last.model), reportedModel: modelId(last.reportedModel),
+    protocol: tag(last.protocol), selected: tag(last.selected), sent: tag(last.sent),
+    effective: tag(last.effective), fallback: tag(last.fallback), durationMs: metric(last.durationMs),
+    reasoning: metric(last.reasoning), inputTokens: metric(last.inputTokens),
+    cacheReadTokens: metric(last.cacheReadTokens), outputTokens: metric(last.outputTokens),
+  };
+}
+
 export const remoteMethods = {
   // The images of the user's messages, in order (what transcriptItems numbers {k: 'image', n}).
   conversationImages() {
@@ -72,6 +89,9 @@ export const remoteMethods = {
   remoteStatus() {
     const cfg = this.config;
     const { model } = modelInfo(cfg);
+    const current = cfg.model;
+    const pending = cfg.effort === 'persistent' && !this.agent.task && this.store.pendingRun;
+    const task = this.agent.task || pending || this.agent.lastTask;
     const w = this.rateWait;
     let rateWait = null;
     if (w) {
@@ -93,19 +113,31 @@ export const remoteMethods = {
       dialog: this.remoteDialog(),
       model,
       effort: shownEffort(cfg),
+      // The picker can show a mapped level or model default, not the mode the user selected.
+      modelId: modelId(current.id),
+      provider: tag(current.provider),
+      selectedEffort: tag(cfg.effort ?? 'auto'),
+      lastTransport: transportStatus(this.agent.lastTransport),
       prompt: this.runtime?.promptInfo?.() || { id: 'default', name: '默认提示词', mode: 'default', scope: 'default' },
       title: this.sessionLabel() || path.basename(this.cwd),
       cwd: (this.agent.cwd || this.cwd).replace(/\\/g, '/'),
       name: this.peerLabel(),
       tasks: this.runtime.tasks.running().length,
-      taskPhase: (this.agent.task || this.agent.lastTask)?.phase || null,
+      taskPhase: this.agent.task?.phase || this.agent.lastTask?.phase || null,
+      canContinue: !!pending && !this.runtime.tasks.running().length && pending.deadline > Date.now() &&
+        pending.spent < Math.min(pending.limit, cfg.persistentBudgetUsd),
+      ...(task?.deadline || task?.limit ? { taskBudget: {
+        remainingUsd: metric(task.limit) && metric(task.spent) != null
+          ? Math.max(0, (pending ? Math.min(task.limit, cfg.persistentBudgetUsd) : task.limit) - task.spent) : null,
+        deadline: metric(task.deadline) || null,
+      } } : {}),
       background: this.backgroundWork(),
       hasShellHistory: hasShellHistory(this.owner, this.store.id),
       restarting: Boolean(this.restartRequest || this.holder.restartWaits?.(this)),
       asking: this.dialogs.length > 0, // a question waits for an answer (the page reminds the user of it)
       conversationId: this.store.id,
       cost: Number(this.cost.toFixed(6)),
-      context: { used: this.contextUsed(), window: cfg.model.contextWindow },
+      context: { used: this.contextUsed(), window: current.contextWindow, compactAt: cfg.compactWindow(current, this.agent.compactWindow) },
       kind: 'terminal',
     };
   },
@@ -275,7 +307,7 @@ export const remoteMethods = {
       model: cfg.model.id,
       models,
       effort,
-      efforts: efforts.levels.map((e) => ({ value: e, label: e, ...(e === effort ? { current: true } : {}) })),
+      efforts: effortMenu(efforts, effort),
       prompt: this.runtime?.promptInfo?.() || { id: 'default', name: '默认提示词', mode: 'default', scope: 'default' },
       prompts: promptOptionsList(this.cwd, { id: cfg.promptOverride }),
     };

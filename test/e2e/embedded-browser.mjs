@@ -65,6 +65,8 @@ try {
   const show = page.locator('.chat-head [data-show-browser]');
   const toggle = page.locator('[data-h=browser]');
   const control = key => panel.locator(`[data-browser=${key}]`).click();
+  const external = panel.locator('[data-browser=external]');
+  const fullscreen = panel.locator('[data-browser=fullscreen]');
   async function live(id) {
     if (!id) id = await page.evaluate(async cwd => {
       const res = await fetch('/api/live/new', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ cwd }) });
@@ -137,6 +139,43 @@ try {
   const first = await shown(`${base}/start`);
   const { x, width, height } = first.bounds;
   assert.ok(width > 100 && height > 100 && x + width / 2 > first.windowWidth / 2 && x + width <= first.windowWidth + 2);
+  // Intercept the OS handoff in this isolated instance. Never launch the user's browser.
+  await client.evaluate(({ shell }) => {
+    globalThis.openedUrls = [];
+    const record = async url => { globalThis.openedUrls.push(url); };
+    shell.openExternal = record;
+    if (shell.openExternal !== record) throw new Error('Could not intercept shell.openExternal');
+  });
+  await address.fill(`${base}/not-submitted`);
+  await external.click();
+  assert.deepEqual(await client.evaluate(() => globalThis.openedUrls), [first.url]);
+  await shown(first.url, first.id);
+
+  async function checkSize(full) {
+    await page.waitForFunction(expected => !!document.fullscreenElement === expected &&
+      document.querySelector('[data-browser=fullscreen]').getAttribute('aria-pressed') === String(expected), full);
+    await until(full ? 'fullscreen page' : 'restored dock', views => views.find(v =>
+      v.id === first.id && v.visible && (full ? v.bounds.x === 0 && Math.abs(v.bounds.width - v.windowWidth) <= 2
+        : Math.abs(v.bounds.width - width) <= 2 && Math.abs(v.bounds.x - x) <= 2)));
+    assert.equal((await shown(first.url, first.id)).title, first.title, 'fullscreen must not reload the tab');
+  }
+  await fullscreen.click();
+  await checkSize(true);
+  await fullscreen.click();
+  await checkSize(false);
+  await fullscreen.click();
+  await checkSize(true);
+  await address.press('Escape');
+  await checkSize(false);
+  await fullscreen.click();
+  await checkSize(true);
+  await client.evaluate(({ webContents }, id) => {
+    const guest = webContents.fromId(id);
+    guest.focus();
+    guest.sendInputEvent({ type: 'keyDown', keyCode: 'Escape' });
+    guest.sendInputEvent({ type: 'keyUp', keyCode: 'Escape' });
+  }, first.id);
+  await checkSize(false);
   const { debugPort, prefs, ...security } = await client.evaluate(({ app, webContents, session }, id) => {
     const wc = webContents.fromId(id), p = wc.getLastWebPreferences?.();
     return { isolated: wc.session !== session.defaultSession, persistent: wc.session.isPersistent(), attached: wc.debugger.isAttached(),
@@ -166,6 +205,7 @@ try {
   // The UI draws the blank placeholder itself until there's a URL to show.
   const extra = await until('new blank tab', vs => vs.find(v => v.url === 'about:blank' && !v.loading));
   assert.equal(await address.inputValue(), '');
+  assert.equal(await external.isDisabled(), true);
   assert.notEqual(extra.id, first.id);
   await enter(spare); await shown(spare, extra.id);
   assert.equal(await tabs.count(), 2);
@@ -175,6 +215,8 @@ try {
   assert.match(await browser({ action: 'text' }), /Manual-body/);
   await browser({ action: 'switch', tab: 'Spare' });
   await shown(spare, extra.id);
+  await external.click();
+  assert.deepEqual(await client.evaluate(() => globalThis.openedUrls), [first.url, spare]);
   await selected.locator('[data-browser=close]').click();
   await gone(extra.id);
   await shown(manual, first.id);
@@ -234,7 +276,7 @@ try {
   await browser({ action: 'switch', tab: 'Start' });
   await shown(`${base}/start`, draft.id);
   assert.deepEqual(errors, []);
-  console.log('PASS embedded Browser: model, dock, history, tabs, security, session isolation and cleanup');
+  console.log('PASS embedded Browser: fullscreen, external handoff, model, dock, history, tabs, security, session isolation and cleanup');
 } finally {
   site.close();
   model?.close();

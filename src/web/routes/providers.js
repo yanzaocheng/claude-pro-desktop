@@ -230,6 +230,7 @@ export const providerRoutes = [
   }],
   ['POST', /^\/api\/remembered$/, (req, m, body) => {
     if (body?.effort === 'persistent') throw httpError(400, '持续推理只能在当前会话中开启，不能设为默认值');
+    if (body?.effort === 'adaptive') throw httpError(400, '智能推理只能在当前会话中开启，不能设为默认值');
     rememberChoice({ ...(body && 'model' in body ? { model: body.model || null } : {}), ...(body && 'effort' in body ? { effort: body.effort || null } : {}) });
     return { remembered: rememberedChoice() };
   }],

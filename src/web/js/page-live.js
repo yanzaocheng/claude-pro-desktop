@@ -4,6 +4,7 @@ import { esc, api, toast, fail, fmtTokens, fmtUsd, fmtDuration, pathButton, writ
 import { ansi, ansiLines, md, plain, updateStream } from "./markdown.js";
 import { applyBatch, hydrate, itemHtml, wireForks, wireCopies, processBlocks, procHtml, procOpen, updateProc, setProcOpen, procToggleButton, wireProcToggle } from "./transcript.js";
 import { wholeOutputs } from "./dialogs.js";
+import { modelStatus } from "./model-status.js";
 import { openBackgroundShells } from "./background-shells.js";
 import { view, page, mobileLayout } from "./view.js";
 import { ws, loadWorkspace, archive, putAway } from "./workspace.js";
@@ -31,7 +32,7 @@ export function liveView(peerId) {
       <header class="chat-head"><div class="chat-titles"><h2 id="ltitle">连接中…</h2><div class="chat-sub" id="lsub"></div></div><span id="lconn" class="pill warn" hidden></span>${procToggleButton("lproc")}<button type="button" class="icon-btn find-toggle" id="lfind" title="在对话中查找（Ctrl+F）" aria-label="在对话中查找" aria-pressed="false">${FIND_ICON}</button>${dockButton()}<button type="button" class="icon-btn" id="lmenu" title="更多">${ICON.more}</button></header>
       <div class="chat-scroll" id="lscroll"><div class="chat-log" id="log"></div></div>
       <div class="chat-foot"><div class="chat-extra"><div class="bgwork" id="lbg"></div><div class="todos" id="ltodos"></div><div class="queue" id="lqueue"></div><div class="edit-bar" id="ledit"></div><div id="ldialog"></div></div>
-        <div class="status-line" id="lstatus"></div><div class="chat-composer" id="lcomp"></div><div class="chat-stats" id="lstats"></div></div>
+        <div class="status-line" id="lstatus"></div><div class="chat-composer" id="lcomp"></div><div class="chat-stats" id="lstats"><span></span><button type="button" aria-haspopup="dialog">模型状态</button></div></div>
     </div>`, "chat");
   // the panel follows the session's folder (known from the sidebar's list at once, else from its first status)
   const listed = ws.live.find((l) => l.peerId === peerId);
@@ -49,6 +50,7 @@ export function liveView(peerId) {
   const full = new Map();
   let state = hydrate([]);
   let status = {};
+  const modelPanel = modelStatus($("#lstats button", el), () => status);
   let statusAt = Date.now();
   let dialogShown = null;
   let subShown = "";
@@ -299,7 +301,8 @@ export function liveView(peerId) {
     if (status.context?.window) stats.push(`上下文 ${fmtTokens(status.context.used || 0)} / ${fmtTokens(status.context.window)}（${Math.round(((status.context.used || 0) / status.context.window) * 100)}%）`);
     if (Number.isFinite(status.cost)) stats.push(`花费 ${fmtUsd(status.cost)}`);
     if (status.tasks && !Array.isArray(status.background)) stats.push(`${status.tasks} 个后台 agent`); // (a session of an older version)
-    $("#lstats", el).textContent = stats.join("  ·  ");
+    $("#lstats span", el).textContent = stats.join("  ·  ");
+    modelPanel.update();
     renderBackground(Array.isArray(status.background) ? status.background : []);
     renderTodos(Array.isArray(status.todos) ? status.todos : []);
     renderQueue(Array.isArray(status.queue) ? status.queue : []);
@@ -581,6 +584,6 @@ export function liveView(peerId) {
   }
   const onFind = (e) => { if (e.detail?.sessionId && e.detail.sessionId === status.sessionId && state.items.length) findAsked(); };
   document.addEventListener("cp-find", onFind);
-  view.cleanup = () => { try { savePlace(); } catch { /* (the place is not kept) */ } es.close(); clearInterval(tick); c.dispose(); document.removeEventListener("keydown", onQueueKey); wholes.disconnect(); unquote(); finder.dispose(); document.removeEventListener("cp-find", onFind); };
+  view.cleanup = () => { try { savePlace(); } catch { /* (the place is not kept) */ } es.close(); clearInterval(tick); modelPanel.dispose(); c.dispose(); document.removeEventListener("keydown", onQueueKey); wholes.disconnect(); unquote(); finder.dispose(); document.removeEventListener("cp-find", onFind); };
   if (!mobileLayout.matches) c.input.focus();
 }

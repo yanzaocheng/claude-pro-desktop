@@ -137,6 +137,11 @@ export function createEmbeddedBrowser(win) {
     wc.on('before-input-event', (event, input) => {
       if (shown !== tab || input.type !== 'keyDown' || input.shift || input.alt) return;
       const key = input.key.toLowerCase();
+      if (key === 'escape' && !input.control && win.isFullScreen()) {
+        event.preventDefault();
+        win.webContents.send('cpd:browser-escape');
+        return;
+      }
       if (key !== 'f5' && !(input.control && ['r', 'l', 't', 'w'].includes(key))) return;
       event.preventDefault();
       if (input.isAutoRepeat) return;

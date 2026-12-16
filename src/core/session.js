@@ -527,6 +527,13 @@ export class SessionStore {
   setTurns(marks) { this.append({ type: 'turns', marks: marks.map(({ after, text }) => ({ after, text })), at: Date.now() }); }
   // What the conversation's requests have cost so far (USD, see pricing.js), written after each one; the newest wins.
   setCost(usd) { this.append({ type: 'meta', cost: usd, at: Date.now() }); }
+  // Only counters; the transcript and tool journal record what actually ran.
+  setPendingRun(task) {
+    const next = task?.deadline ? task.snapshot() : null;
+    if (!next && !this.pendingRun) return;
+    this.pendingRun = next;
+    this.append({ type: 'meta', pendingRun: next, at: Date.now() }, true);
+  }
   // Until when the conversation's prompt cache lasts (ms since epoch; 0: cold), for the footer's clock of a
   // resumed conversation (see CacheStats.clock), and what the cache holds (Agent.cacheState; null: nothing warm),
   // so that a restarted conversation knows it is warm. Written after each of its requests and compactions.

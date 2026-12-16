@@ -10,11 +10,111 @@ after(() => fs.rmSync(cwd, { force: true, recursive: true }));
 const { TaskRun, TaskLimit, activeRun, withRun } = await import('../src/core/task-run.js');
 const { BackgroundTasks } = await import('../src/core/tasks.js');
 const { AdmissionQueue, scheduleWorker } = await import('../src/core/scheduler.js');
+const { makeTaskTool, TaskOutputTool } = await import('../src/tools/task.js');
 const { Agent } = await import('../src/core/agent.js');
 const { loadConfig } = await import('../src/config.js');
 const config = loadConfig({ cwd, flags: { model: '7bit/gpt-6.3-astra', effort: 'persistent' } });
 const agent = (tools = []) => new Agent({ cwd, config, io: {}, systemPrompt: 'test', tools, model: () => config.model });
 const answer = () => ({ message: { role: 'assistant', content: [{ type: 'text', text: 'OK' }] }, stopReason: 'end_turn' });
+const delegation = { subagent_type: 'Explore', description: 'inspect files', prompt: 'inspect a', effort: 'high' };
+const taskTool = () => makeTaskTool(new Map(['Explore', 'Plan'].map((name) => [name, { name }])));
+const report = { text: 'found', tokens: 10, toolUses: 1 };
+
+test('parallel Task calls keep both tool results but only launch once; completed and failed work retries', async () => {
+  const a = agent([taskTool()]);
+  a.task = new TaskRun();
+  let calls = 0;
+  a.spawnSubagent = async ({ effort }) => {
+    assert.equal(effort, 'high');
+    if (++calls === 2) throw Error('failed');
+    return report;
+  };
+  const batch = ['one', 'two'].map((id) => ({ name: 'Task', id, input: { ...delegation, description: id } }));
+  for (const expected of ['found', 'Error: failed', 'found']) {
+    const { results } = await a.runTools(batch, a.task.signal);
+    assert.deepEqual(results.map((r) => [r.tool_use_id, r.content]), [['one', expected], ['two', expected]]);
+  }
+  assert.equal(calls, 3);
+});
+
+test('Task matches exact inputs only within one live goal, session, model and depth', async () => {
+  const tool = taskTool(), task = new TaskRun();
+  let calls = 0;
+  const ctx = { task, cwd, config: { sessionId: 'a', agentModelSpec: () => 'm1' },
+    spawnSubagent: () => ({ ...report, text: String(++calls) }) };
+  const call = (input, context) => tool.call({ ...delegation, ...input }, { ...ctx, ...context });
+  const results = await Promise.all([
+    call(), call({ effort: 'HIGH' }), call({ effort: 'low' }), call({ subagent_type: 'Plan' }),
+    call({ prompt: delegation.prompt + ' ' }), call({}, { cwd: cwd + '/sub' }), call({}, { depth: 1 }),
+    call({}, { task: new TaskRun(task.snapshot()) }), call({}, { task: null }), call({}, { task: null }),
+    call({}, { config: { ...ctx.config, sessionId: 'b' } }),
+    call({}, { config: { ...ctx.config, agentModelSpec: () => 'm2' } }),
+  ]);
+  assert.equal(results[0].content, results[1].content);
+  assert.equal(new Set(results.map((r) => r.content)).size, results.length - 1);
+});
+
+test('one waiter can leave; last abort stops work and late cleanup cannot remove a retry', async () => {
+  const tool = taskTool(), task = new TaskRun(), jobs = [];
+  const spawnSubagent = ({ ctx }) => {
+    const job = Promise.withResolvers();
+    jobs.push({ ...job, signal: ctx.signal });
+    return job.promise;
+  };
+  const call = (signal) => tool.call(delegation, { task, cwd, signal, spawnSubagent });
+  const a = new AbortController(), b = new AbortController();
+  const one = call(a.signal), two = call(b.signal);
+  await Promise.resolve();
+  a.abort();
+  await assert.rejects(one, { name: 'AbortError' });
+  assert.equal(jobs.length, 1);
+  assert.equal(jobs[0].signal.aborted, false);
+  b.abort();
+  const retry = call(task.signal);
+  await assert.rejects(two, { name: 'AbortError' });
+  assert.equal(jobs[0].signal.aborted, true);
+  jobs[0].resolve(report);
+  await new Promise((r) => setImmediate(r));
+  const duplicate = call(task.signal);
+  jobs[1].resolve(report);
+  assert.deepEqual((await Promise.all([retry, duplicate])).map((r) => r.content), ['found', 'found']);
+  await assert.rejects(call(a.signal), { name: 'AbortError' });
+  assert.equal(jobs.length, 2);
+});
+
+test('background ids reuse live work only; stopping a joined background wait leaves foreground intact', async () => {
+  const tool = taskTool(), tasks = new BackgroundTasks(), task = new TaskRun();
+  const gate = Promise.withResolvers(), starts = [], delivered = [];
+  tasks.onDone((t) => delivered.push([t.id, t.status, t.owner]));
+  const ctx = { cwd, tasks, task, signal: task.signal, spawnSubagent: (r) => { starts.push(r); return gate.promise; } };
+  const background = (owner = task) => tool.call({ ...delegation, run_in_background: true }, { ...ctx, task: owner });
+  const [one, two] = await Promise.all([background(), background()]);
+  assert.match(one.content, /agent_1/);
+  assert.equal(one.content, two.content);
+  assert.equal(starts.length, 1);
+  assert.equal(starts[0].background, true);
+  const output = { task_id: 'agent_1' };
+  assert.match((await TaskOutputTool.call({ ...output, block: false }, ctx)).content, /do not poll/);
+  await assert.rejects(TaskOutputTool.call(output, { ...ctx, signal: AbortSignal.abort() }), { name: 'AbortError' });
+  const foreground = tool.call(delegation, ctx);
+  tasks.kill('agent_1');
+  assert.match((await background()).content, /agent_2/);
+  assert.equal(starts[0].ctx.signal.aborted, false);
+  const other = new TaskRun(task.snapshot());
+  assert.match((await background(other)).content, /agent_3/);
+  gate.resolve(report);
+  assert.equal((await foreground).content, report.text);
+  await Promise.all(tasks.list().map((t) => t.promise));
+  assert.equal(starts.length, 2);
+  assert.deepEqual(delivered.map(([id, status]) => [id, status]).sort(),
+    [['agent_1', 'killed'], ['agent_2', 'completed'], ['agent_3', 'completed']]);
+  assert.equal(delivered.find(([id]) => id === 'agent_3')[2], other);
+  assert.equal(tasks.get('agent_2').owner, undefined);
+  assert.equal(tasks.get('agent_2').key, undefined);
+  assert.match((await background()).content, /agent_4/);
+  await tasks.get('agent_4').promise;
+  assert.equal(starts.length, 3);
+});
 
 test('a report uses the original ledger; another goal, report or restart cannot reset it', async () => {
   const a = agent();
@@ -93,6 +193,26 @@ test('a real provider attempt charges its own goal and releases the next waiter 
   assert.equal(results.filter((r) => r.reason instanceof TaskLimit).length, 1);
   assert.ok(task.spent > task.limit);
   assert.equal(task.reserved, 0);
+});
+
+test('queued foreground workers overtake fresh background work; aged workers regain FIFO', async (t) => {
+  let now = Date.now();
+  t.mock.method(Date, 'now', () => now);
+  const task = new TaskRun(), killed = new AbortController(), order = [];
+  const gate = Promise.withResolvers();
+  const queue = (name, background, signal = task.signal) =>
+    scheduleWorker(1, 'interactive', signal, () => order.push(name), { background });
+  const parents = Array.from({ length: 3 }, () => scheduleWorker(1, 'interactive', task.signal, () => gate.promise));
+  const jobs = [queue('old bg', true), queue('old fg', false)];
+  now += 6000;
+  jobs.push(queue('new bg', true), queue('new fg', false));
+  const cancelled = queue('cancelled', false, killed.signal);
+  killed.abort();
+  await assert.rejects(cancelled, { name: 'AbortError' });
+  assert.deepEqual(order, []);
+  gate.resolve();
+  await Promise.all([...parents, ...jobs]);
+  assert.deepEqual(order, ['old bg', 'old fg', 'new fg', 'new bg']);
 });
 
 test('nested workers progress even with saturated parents; background history is bounded', async () => {

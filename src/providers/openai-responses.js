@@ -3,7 +3,7 @@
 import { createHash } from 'node:crypto';
 import { upstreamToolName } from './openai-chat.js';
 import { GATEWAY_PROVIDER } from './providers.js';
-import { isAstra63, refuseFreeform, requestSettings } from './model-routing.js';
+import { isAstra63, modelEffortLevels, refuseFreeform, requestSettings } from './model-routing.js';
 import { wellFormed } from '../utils/text.js';
 import { fingerprint } from '../core/cache.js';
 export { isAstra63, responsesRoute } from './model-routing.js';
@@ -116,11 +116,14 @@ function payloadFor(request, { scope, gateway, sessionId, omitReasoning = false,
     ...(tools.length ? { tools, tool_choice: 'auto', parallel_tool_calls: true } : {}),
     ...(sessionId ? { prompt_cache_key: digest(`${sessionId}|${scope}`) } : {}),
   };
-  // Codex's persistent preset resolves to 'disabled' on the wire with a client-managed turn
-  // budget. Public OpenAI instead hosts the deadline and clock, mutually exclusive with effort.
-  if (persistent) payload.reasoning = gateway ? { effort: 'disabled' } : { experimental: { persistent: { deadline: '24h' } } };
+  // The gateway passes reasoning through, so the client's time/budget policy
+  // must not disable reasoning. Only the direct route uses the hosted deadline.
+  if (persistent && gateway) {
+    if (!request.longEffort) throw failure('The gateway did not advertise a supported long-task effort.', 400);
+    payload.reasoning = { effort: request.longEffort, summary: 'auto' };
+  } else if (persistent) payload.reasoning = { experimental: { persistent: { deadline: '24h' } } };
   else if (effort) payload.reasoning = { effort, ...(gateway && effort !== 'none' ? { summary: 'auto' } : {}) };
-  // The gateway uses this as the reservation estimate, not a Codex generation limit.
+  // The gateway may strip this field. It is not a hard limit on generation or spend.
   if (maxTokens) payload.max_output_tokens = maxTokens;
   return payload;
 }
@@ -261,7 +264,10 @@ async function consume(response, { onEvent, names, scope, persistent, signal }) 
         // Do not replay an unexecuted tool call, or accept one from an incomplete/declined response.
         if (incomplete || refusal) message.content = content.filter((b) => b.type !== 'tool_use');
         if (output.length && !(hasTools && refusal) && !incomplete) message.responses = { scope, persistent, output };
-        return { message, stopReason, incompleteReason: reason, usage: usageOf(r.usage || {}), model: r.model || startResponse?.model,
+        const usage = usageOf(r.usage || {});
+        return { message, stopReason, incompleteReason: reason, usage, model: r.model || startResponse?.model,
+          reportedUsage: { inputTokens: r.usage?.input_tokens == null ? null : usage.input_tokens,
+            cacheReadTokens: r.usage?.input_tokens_details?.cached_tokens ?? null, outputTokens: r.usage?.output_tokens ?? null },
           effectiveEffort: r.reasoning?.effort ?? startResponse?.reasoning?.effort ?? null };
       }
     }
@@ -298,12 +304,12 @@ async function openNative(ep, request, { signal, sessionId, timeout, onEvent, ga
 }
 
 // Logical cache metadata for CacheStats and trace only. No breakpoints or thinking budget on this wire.
-function cacheInfo(config, request, { model, instructions, effort, tools, messages }) {
+function cacheInfo(config, request, { model, instructions, effort, longEffort, tools, messages }) {
   const last = messages.at(-1);
   const marked = request.cacheMessages !== false && last?.role === 'user' && (!Array.isArray(last.content) || last.content.length);
   const caching = !config.promptCachingDisabled() && !!(instructions || tools?.length || marked);
   return { caching, ttl: caching ? config.cacheTtl(request.cacheBucket ?? 'main') : '5m',
-    fingerprint: fingerprint({ model, system: [{ text: instructions }], tools, output_config: { effort } }) };
+    fingerprint: fingerprint({ model, system: [{ text: instructions }], tools, output_config: { effort: longEffort ?? effort } }) };
 }
 
 export function responsesTransport(config, request, { ep, key, native }, capabilities) {
@@ -313,6 +319,10 @@ export function responsesTransport(config, request, { ep, key, native }, capabil
     messages: wellFormed(request.messages), tools: wellFormed(request.tools) };
   const gateway = native === GATEWAY_PROVIDER;
   const persistent = effort === 'persistent';
+  if (persistent && gateway) {
+    const levels = modelEffortLevels(request.model, config);
+    input.longEffort = levels.includes('xhigh') ? 'xhigh' : levels.includes('high') ? 'high' : null;
+  }
   let functionPatch = !capabilities.freeformPatch;
   let omitReasoning = false;
   let fallbackReason = null;
@@ -326,7 +336,7 @@ export function responsesTransport(config, request, { ep, key, native }, capabil
       return async () => {
         const result = await read();
         if (signal?.aborted) throw Object.assign(new Error('aborted'), { name: 'AbortError' });
-        const sentEffort = persistent ? (gateway ? 'disabled' : null) : effort || null;
+        const sentEffort = persistent ? input.longEffort ?? null : effort || null;
         if (sentEffort && result.effectiveEffort && sentEffort !== result.effectiveEffort) fallbackReason = 'upstream_effort';
         return { ...result, sentEffort, protocol: 'responses', fallbackReason, cache: cacheInfo(config, request, input) };
       };

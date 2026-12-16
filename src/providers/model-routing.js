@@ -113,10 +113,11 @@ export function modelEffortLevels(model, config = null, meta = null) {
   const remote = parseEffortInfo(info).levels;
   const route = responsesRoute(model);
   if (isAstra63(id) && route && !(legacyOnly.size && legacyOnly.has(modelKey(config, model)))) {
-    // These UI modes are not values of reasoning.effort. Opt in to the Codex variant only when listed.
+    // These UI modes are not values of reasoning.effort. Opt in to the
+    // gateway's long-running mode only when it also offers a fixed high level.
     const fixed = remote.length ? remote.filter((level) => CLAUDE_EFFORTS.includes(level)) : [...CLAUDE_EFFORTS];
     if (fixed.includes('xhigh')) fixed.push('ultra');
-    if (route === 'openai' || remote.includes('persistent')) fixed.push('persistent');
+    if (route === 'openai' || (remote.includes('persistent') && fixed.some(e => e === 'high' || e === 'xhigh'))) fixed.push('persistent');
     return fixed;
   }
   if (remote.length) return remote.filter((v) => v !== 'persistent');
@@ -132,7 +133,8 @@ export function defaultEffort(model, config = null, meta = null) {
   const info = modelMeta(config, model, meta);
   if (!effortSupported(model, config, info)) return null;
   const remote = parseEffortInfo(info).defaultLevel;
-  if (remote) return remote;
+  // Long-task budgets and delegation are session choices, never implicit API defaults.
+  if (remote && !(isAstra63(id) && ['adaptive', 'ultra', 'persistent'].includes(remote))) return remote;
   if (/^claude-(?:opus|haiku)-5-5(?:-|$)/i.test(id)) return 'medium';
   if (/^claude-(?:fable|mythos|opus-(?:5|4-[5-8])|sonnet-(?:5|4-6))(?:-|$)/i.test(id)) return 'high';
   return null;
@@ -142,10 +144,19 @@ export function defaultEffort(model, config = null, meta = null) {
 // is known (DeepSeek's), else the nearest one the model takes; null when the model does not support effort.
 export function effortToSend(config, model, effort) {
   if (!effort) return effort;
+  if (effort === 'adaptive') return null; // session policy, not a wire value
   const info = modelMeta(config, model);
   const levels = modelEffortLevels(model, config, info);
   if (!levels.length) return null;
   const mapped = parseEffortInfo(info).map?.[effort];
+  if (effort === 'persistent') return levels.includes(effort) ? effort : null;
+  if (isAstra63(modelIdOf(model)) && responsesRoute(model)) {
+    if (effort === 'ultra' && levels.includes('ultra')) return 'ultra';
+    // Client modes are never a substitute for a fixed wire effort.
+    const fixed = levels.filter(level => level !== 'persistent' && level !== 'ultra');
+    if (!fixed.length) return null;
+    return mapped && fixed.includes(mapped) ? mapped : nearestEffort(effort, fixed);
+  }
   return mapped && levels.includes(mapped) ? mapped : nearestEffort(effort, levels);
 }
 

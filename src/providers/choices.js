@@ -17,6 +17,7 @@ const formatTokens = (n) => (n >= 1_000_000 ? `${(n / 1_000_000).toFixed(1)}M` :
 export function shownEffort(cfg) {
   const model = cfg.model;
   const supported = effortSupported(model, cfg);
+  if (cfg.effort === 'adaptive' && supported && modelCapabilities(model, cfg).delegation) return 'adaptive';
   const sent = effortToSend(cfg, model, cfg.effort);
   const effort = sent && supported ? sent : null;
   return effort || defaultEffort(model, cfg) || (supported ? 'auto' : null);
@@ -162,16 +163,30 @@ export async function effortChoices(cfg, { cached = false } = {}) {
       try { info = (await fetchGatewayModels(login, { signal: AbortSignal.timeout(4000), fresh: !cached })).find((m) => m.id === id) || null; } catch { /* use local cache or generic levels */ }
     }
   }
-  const levels = modelEffortLevels(model, cfg, info);
+  const levels = [...modelEffortLevels(model, cfg, info)];
   if (!levels.length) return { levels: [], options: [] };
+  // A session policy, not an API effort or a level exposed to the Task tool.
+  if (modelCapabilities(model, cfg).delegation && levels.filter(e => ['low', 'medium', 'high', 'xhigh'].includes(e)).length > 1) {
+    levels.push('adaptive');
+  }
   const configured = cfg.configuredEffort;
   const fallback = defaultEffort(model, cfg, info);
   return {
     levels,
     options: [
-      ...levels.map((e) => ({ value: e, label: e, description: e === 'persistent' ? `${responsesRoute(model) === 'openai' ? 'OpenAI' : 'Codex (experimental)'} · 24h · ~$${cfg.persistentBudgetUsd} step budget per turn` : e === 'ultra' && modelCapabilities(model, cfg).delegation ? 'xhigh + automatic delegation' : '' })),
+      ...levels.map(e => ({
+        value: e, label: e,
+        description: e === 'adaptive' ? '按任务智能选择强度，连续失败时提高档位'
+          : e === 'persistent' ? `${responsesRoute(model) === 'openai' ? '上游长任务模式' : `本地长任务 · ${levels.includes('xhigh') ? 'xhigh' : 'high'}`} · 24h · 每轮约 $${cfg.persistentBudgetUsd} 软预算`
+          : e === 'ultra' && modelCapabilities(model, cfg).delegation ? 'xhigh + 按需并行分工' : '',
+      })),
       { value: 'auto', label: 'auto', description: fallback ? `model default: ${fallback}` : 'use API default' },
       { value: 'default', label: 'default', description: `configured: ${configured}` },
     ],
   };
+}
+
+export function effortMenu({ levels, options }, selected) {
+  return options.filter(o => levels.includes(o.value)).map(o => ({ ...o,
+    label: o.value === 'adaptive' ? 'adaptive · 智能' : o.label, current: o.value === selected }));
 }

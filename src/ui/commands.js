@@ -256,9 +256,9 @@ export function buildCommands(app) {
       // (Not asked at a pause for a rate limit: the cache runs out while waiting for the limit as well. Another
       // provider's model of the same name has no cache of this one.)
       if (changed && !app.agent.pausedForLimit && !(await confirmCacheLoss('Switching the model', { model: sameProvider ? target.id : target.label }))) { out(c.dim('The model was not changed.')); return; }
-      if (changed && cfg.effort === 'persistent') {
+      if (changed && ['persistent', 'adaptive'].includes(cfg.effort)) {
         cfg.effortOverride = 'auto';
-        out(c.dim('Persistent mode is specific to the selected model. Effort reset to auto.'));
+        out(c.dim('This mode is specific to the selected model. Effort reset to auto.'));
       }
       cfg.modelOverride = forget ? null : choice;
       if (changed) app.runtime.invalidateSystemPrompt(); // the prompt names the model; the new model starts a cache of its own anyway
@@ -278,7 +278,7 @@ export function buildCommands(app) {
       const levels = modelEffortLevels(cfg.model, cfg);
       return levels.length ? `[${levels.join('|')}|auto|default]` : '';
     },
-    description: 'Set reasoning effort (persistent is session-only)',
+    description: 'Set reasoning effort (adaptive and persistent are session-only)',
     async run(args) {
       const cfg = app.runtime.config;
       const model = cfg.model;
@@ -307,7 +307,8 @@ export function buildCommands(app) {
       // A 24-hour reasoning window is an explicit session choice, never a remembered default.
       cfg.effortOverride = forget ? null : choice;
       cfg.effortBoost = null; // the user's choice replaces what the model set for itself with the Effort tool
-      const note = choice === 'persistent' ? ' (this session only; may use significantly more tokens)' : keep(cfg, { effort: cfg.effortOverride }, forget);
+      const note = choice === 'persistent' ? ' (this session only; may use significantly more tokens)'
+        : choice === 'adaptive' ? ' (this session only)' : keep(cfg, { effort: cfg.effortOverride }, forget);
       out(`Effort set to ${c.bold(cfg.effort || 'auto')}${note}`);
     },
   });

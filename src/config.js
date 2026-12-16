@@ -319,7 +319,7 @@ export function loadConfig({ cwd = process.cwd(), flags = {} } = {}) {
   for (const key of ['model', 'effort']) {
     if (flags[key]) {
       // Long-running mode must be chosen explicitly for a session, not enabled by project settings.
-      settings[key] = key === 'effort' && flags[key] === 'persistent' ? 'persistent' : basicValue(key, flags[key]);
+      settings[key] = key === 'effort' && ['persistent', 'adaptive'].includes(flags[key]) ? flags[key] : basicValue(key, flags[key]);
       sources[key] = `--${key} flag`;
     }
   }
@@ -626,6 +626,6 @@ export function rememberChoice(patch) {
 export function applyRememberedChoices(config, flags = {}) {
   const remembered = rememberedChoices();
   if (!flags.model && typeof remembered.model === 'string' && remembered.model.trim()) config.modelOverride = remembered.model.trim();
-  if (!flags.effort && typeof remembered.effort === 'string' && remembered.effort.trim() && remembered.effort.trim().toLowerCase() !== 'persistent') config.effortOverride = remembered.effort.trim().toLowerCase();
+  if (!flags.effort && typeof remembered.effort === 'string' && remembered.effort.trim() && !['persistent', 'adaptive'].includes(remembered.effort.trim().toLowerCase())) config.effortOverride = remembered.effort.trim().toLowerCase();
   return remembered;
 }

@@ -9,6 +9,9 @@ export const sessionBrowserScope = (id) => id ? `s:${id}` : "";
 const icon = (paths) => `<svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${paths}</svg>`;
 export const BROWSER_ICON = icon('<circle cx="12" cy="12" r="9"/><ellipse cx="12" cy="12" rx="4" ry="9"/><path d="M3 12h18"/>');
 const RELOAD = icon('<path d="M20 10a8 8 0 1 0-.6 6M20 4v6h-6"/>');
+const EXTERNAL = icon('<path d="M14 4h6v6M20 4l-9 9M10 5H6a2 2 0 0 0-2 2v11a2 2 0 0 0 2 2h11a2 2 0 0 0 2-2v-4"/>');
+const EXPAND = icon('<path d="M4 9V4h5m6 0h5v5m0 6v5h-5M9 20H4v-5"/>');
+const RESTORE = icon('<path d="M9 4v5H4m16 0h-5V4m0 16v-5h5M4 15h5v5"/>');
 const button = (action, label, svg) => `<button type="button" class="icon-btn" data-browser="${action}" title="${label}" aria-label="${label}">${svg}</button>`;
 
 function addressURL(input) {
@@ -37,6 +40,7 @@ function nativeViewport(slot) {
     slot.tabIndex = -1;
   }
   function covered(r) {
+    if (document.fullscreenElement?.contains(slot)) return false;
     if (document.body.classList.contains("dock-dragging") || $(".app.nav-open")) return true;
     for (const node of $$(".modal-back, .zoom, .pop, dialog[open], :popover-open")) {
       if (node.checkVisibility({ visibilityProperty: true })) return true;
@@ -99,6 +103,8 @@ export function browserPanel(body, reveal) {
       ${button("forward", "前进", icon('<path d="M4 12h16m-7-7 7 7-7 7"/>'))}
       ${button("reload", "刷新", RELOAD)}
       <input type="text" class="browser-address" aria-label="地址栏" placeholder="输入网址，按 Enter 打开" autocomplete="off" spellcheck="false" dir="ltr">
+      ${button("external", "在系统浏览器中打开", EXTERNAL)}
+      ${button("fullscreen", "全屏显示", EXPAND)}
     </div>
     <div class="browser-notice" role="status"></div>
     <div class="browser-viewport"><div class="browser-blank">${BROWSER_ICON}<strong>打开网页</strong>
@@ -106,6 +112,9 @@ export function browserPanel(body, reveal) {
   body.append(el);
   const tabs = $(".browser-tabs", el), address = $(".browser-address", el), notice = $(".browser-notice", el);
   const back = $("[data-browser=back]", el), forward = $("[data-browser=forward]", el), reload = $("[data-browser=reload]", el);
+  const external = $("[data-browser=external]", el), fullscreen = $("[data-browser=fullscreen]", el);
+  external.disabled = true;
+  fullscreen.setAttribute("aria-pressed", "false");
   const blank = $(".browser-blank", el), viewport = $(".browser-viewport", el);
   const place = nativeViewport(viewport);
   let scope = "", active = null, editing = false, error = "", request = 0;
@@ -114,6 +123,37 @@ export function browserPanel(body, reveal) {
   function layout() {
     place(scope, !el.hidden && !active?.error && currentURL() ? active.id : null);
   }
+  function exitFullscreen() {
+    if (document.fullscreenElement === el) return document.exitFullscreen();
+  }
+  document.addEventListener("keydown", (e) => {
+    if (document.fullscreenElement !== el || e.key !== "Escape" || e.isComposing) return;
+    e.preventDefault();
+    e.stopPropagation();
+    exitFullscreen().catch(() => {});
+  }, true);
+  el.addEventListener("fullscreenchange", () => {
+    const full = document.fullscreenElement === el;
+    fullscreen.innerHTML = full ? RESTORE : EXPAND;
+    fullscreen.title = full ? "退出全屏（Esc）" : "全屏显示";
+    fullscreen.setAttribute("aria-label", full ? "退出全屏" : "全屏显示");
+    fullscreen.setAttribute("aria-pressed", String(full));
+    layout();
+  });
+  fullscreen.onclick = async (e) => {
+    if (!e.isTrusted) return;
+    try {
+      if (document.fullscreenElement === el) await exitFullscreen();
+      else await el.requestFullscreen();
+    } catch { error = "无法切换全屏，请重试。"; message(); }
+  };
+  external.onclick = async (e) => {
+    // Use the selected tab's address, never an unsubmitted edit in the URL field.
+    const url = currentURL();
+    if (!e.isTrusted || !/^https?:\/\//i.test(url)) return;
+    try { await window.cpd.openExternal(url); }
+    catch { if (url === currentURL()) { error = "无法打开系统浏览器，请检查默认浏览器设置。"; message(); } }
+  };
   function message() {
     const problem = error || active?.error;
     notice.classList.toggle("error", Boolean(problem));
@@ -173,6 +213,7 @@ export function browserPanel(body, reveal) {
     if (changed) nodes.get(active?.id)?.scrollIntoView({ block: "nearest", inline: "nearest" });
     back.disabled = !state.canBack;
     forward.disabled = !state.canForward;
+    external.disabled = !currentURL();
     reload.disabled = !currentURL() && !active?.loading;
     reload.title = active?.loading ? "停止加载" : "刷新";
     reload.setAttribute("aria-label", reload.title);
@@ -234,6 +275,7 @@ export function browserPanel(body, reveal) {
     get scope() { return scope; },
     watch(next) {
       if (next === scope) return;
+      exitFullscreen()?.catch(() => {});
       scope = next;
       editing = false;
       error = "";
@@ -241,6 +283,7 @@ export function browserPanel(body, reveal) {
       run("watch");
     },
     setShown(on) {
+      if (!on) exitFullscreen()?.catch(() => {});
       el.hidden = !on;
       if (on) nodes.get(active?.id)?.scrollIntoView({ block: "nearest", inline: "nearest" });
       layout();

@@ -136,7 +136,7 @@ export async function createRuntime({ cwd, flags = {}, io, sessionId = '' }) {
     const { ctx } = request;
     const depth = (ctx.depth ?? ctx.agent?.depth ?? 0) + 1;
     const spec = config.agentModelSpec(request.def);
-    return scheduleWorker(depth, config.owner, ctx.signal, () => runSubagent(request, depth, spec));
+    return scheduleWorker(depth, config.owner, ctx.signal, () => runSubagent(request, depth, spec), { background: request.background });
   };
   const runSubagent = async ({ def, prompt, description, ctx, effort }, depth, spec) => {
     const model = config.resolveModel(spec);

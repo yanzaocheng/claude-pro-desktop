@@ -3,6 +3,7 @@
 // in the message box (sent as the page sends it, `literal`) reaches the model as it is: no /command, !command or
 // @session is run.
 import { _electron as electron } from 'playwright';
+import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import { execFileSync } from 'node:child_process';
@@ -20,11 +21,12 @@ const model = await startFakeModel({ cwd: project });
 fs.writeFileSync(path.join(userData, 'data', 'providers.json'), JSON.stringify({
   fake: { custom: true, name: 'Fake', protocol: 'anthropic', baseUrl: `http://127.0.0.1:${model.port}`, apiKey: 'test', authHeader: 'x-api-key', model: 'fake-model', models: [{ id: 'fake-model', window: 200000 }] },
 }));
-fs.writeFileSync(path.join(userData, 'data', 'settings.json'), JSON.stringify({ model: 'fake/fake-model' }));
+fs.writeFileSync(path.join(userData, 'data', 'settings.json'), JSON.stringify({ model: 'fake/fake-model', effort: 'high' }));
 
 // CPD_EXE: the packaged app (its folder's Claude Pro.exe) instead of the source checkout
 const exe = process.env.CPD_EXE;
-const app = await electron.launch(exe ? { executablePath: exe, args: [], env: { ...process.env, CPD_USER_DATA: userData } } : { args: [root], cwd: root, env: { ...process.env, CPD_USER_DATA: userData } });
+const env = { ...process.env, CPD_USER_DATA: userData, CLAUDE_PRO_CONFIG_DIR: path.join(userData, 'data'), CLAUDE_PRO_IMPORT_FROM: path.join(run, 'import') };
+const app = await electron.launch(exe ? { executablePath: exe, args: [], env } : { args: [root], cwd: root, env });
 let ok = false;
 try {
   const page = await app.firstWindow();
@@ -39,6 +41,12 @@ try {
   const peerId = started.body.peerId;
   await page.evaluate((id) => { location.hash = `#/live/${id}`; }, peerId);
   await page.waitForTimeout(1500);
+  // Leave the panel open through the first turn: its data must arrive without another click.
+  const statusButton = page.getByRole('button', { name: '模型状态', exact: true });
+  await statusButton.click();
+  const panel = page.locator('.model-status');
+  await panel.getByText('暂无主请求记录').waitFor();
+  await panel.getByText('fake/fake-model', { exact: true }).waitFor();
   // what the live feed streams while the turn runs
   const feed = page.evaluate((id) => new Promise((resolve) => {
     const es = new EventSource(`/api/live/${id}/events`);
@@ -54,6 +62,22 @@ try {
   const file = path.join(project, 'hello.txt');
   for (let i = 0; i < 20 && !fs.existsSync(file); i++) await page.waitForTimeout(250);
   await page.waitForTimeout(1500);
+  await panel.getByText('anthropic', { exact: true }).waitFor();
+  const fields = await panel.locator('dt').evaluateAll((labels) => Object.fromEntries(labels.map((dt) => [dt.textContent, dt.nextElementSibling.textContent])));
+  assert.equal(fields['请求模型'], 'fake/fake-model');
+  assert.equal(fields['档位'], 'high');
+  assert.equal(fields['选定模式'], 'high');
+  assert.equal(fields['上游回报模型'], 'fake-model');
+  assert.equal(fields['输入（未缓存）'], '12');
+  assert.equal(fields['输出'], '5');
+  assert.match(fields['耗时'], /ms$/);
+  assert.equal(fields['发送档位'], 'high');
+  assert.equal(fields['上游回报档位'], '未回报');
+  assert.equal(fields['推理'], '未知');
+  assert.equal(fields['自动压缩阈值'], '190,000');
+  assert.equal(fields['剩余预算（估算）'], undefined);
+  await page.keyboard.press('Escape');
+  await panel.waitFor({ state: 'detached' });
   await page.screenshot({ path: path.join(out, 'chat-live.png') });
   const onPage = await page.evaluate(() => document.body.innerText.includes('已写入 hello.txt'));
   const turnOk = result.done && fs.existsSync(file) && fs.readFileSync(file, 'utf8') === 'hi' && onPage;
@@ -81,6 +105,10 @@ try {
     repl = await page.evaluate(() => (document.body.innerText.match(/REPL 结果 \S+/) || [''])[0]);
   }
   const replOk = /^REPL 结果 42-24\./.test(repl) && model.prompts.length > replBefore;
+  await statusButton.click();
+  await panel.waitFor();
+  await page.evaluate(() => { location.hash = '#/new'; });
+  await panel.waitFor({ state: 'detached' });
   ok = turnOk && literalOk && kept && replOk;
   console.log(JSON.stringify({ sent, streamed: result.done, events: result.seen.length, file: fs.existsSync(file) && fs.readFileSync(file, 'utf8'), onPage, literal, literalOk, kept, repl, replOk, requests: model.seen.length, pageErrors: errors.slice(0, 5) }, null, 1));
 } catch (e) {

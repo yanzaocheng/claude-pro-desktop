@@ -216,6 +216,15 @@ h3 { font-size: 14px; margin: 0 0 6px; font-weight: 650; }
 .chat-extra > :empty { display: none; }
 .chat-composer { max-width: 820px; margin: 0 auto; width: 100%; }
 .chat-stats { color: var(--faint); font-size: 11.5px; text-align: center; padding-top: 8px; min-height: 18px; font-variant-numeric: tabular-nums; }
+#lstats { display: flex; align-items: center; gap: 8px; padding-top: 4px; }
+#lstats span { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+#lstats button { flex: none; color: var(--muted); font: inherit; border: 0; background: none; padding: 4px 7px; border-radius: 6px; cursor: pointer; }
+#lstats button:hover { background: var(--hover); color: var(--accent-text); }
+.model-status { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 290px), 1fr)); gap: 16px 24px; font-size: 13px; font-variant-numeric: tabular-nums; }
+.model-status section { min-width: 0; }
+.model-status dl { display: grid; grid-template-columns: minmax(0, max-content) minmax(0, 1fr); gap: 5px 12px; margin: 0; overflow-wrap: anywhere; }
+.model-status dt { color: var(--muted); }
+.model-status dd { margin: 0; text-align: right; color: var(--text-2); }
 .status-line { font-size: 13px; color: var(--muted); min-height: 0; padding: 0 8px 8px; font-variant-numeric: tabular-nums; }
 .status-line:empty { padding: 0; }
 .status-line .work { color: var(--accent-text); font-weight: 600; }
@@ -878,7 +887,8 @@ body.dock-dragging iframe, body.dock-dragging .xterm, body.dock-dragging .cm-edi
 .browser-tab .icon-btn { width: 20px; height: 20px; border-radius: 5px; }
 .browser-tab.loading::before { content: ""; width: 10px; height: 10px; flex: none; border-radius: 50%; border: 1.5px solid var(--accent-line); border-top-color: var(--accent); animation: pair-spin .8s linear infinite; }
 .browser-bar { padding: 7px 10px 7px 6px; }
-.browser-address { flex: 1; min-width: 0; margin-left: 4px; padding: 5px 10px; font: 13px/20px var(--font); }
+.browser-address { flex: 1; min-width: 0; margin: 0 4px; padding: 5px 10px; font: 13px/20px var(--font); }
+.browser-bar [aria-pressed="true"] { color: var(--accent-text); background: var(--accent-soft); }
 .browser-notice:not(:empty) { flex: none; padding: 4px 12px; font-size: 12.5px; color: var(--muted); overflow-y: auto; max-height: 5em; overflow-wrap: anywhere; }
 .browser-notice.error { color: var(--danger); background: var(--danger-soft); }
 .browser-viewport { flex: 1; min-height: 0; overflow: hidden; }

@@ -15,13 +15,14 @@ export class AdmissionQueue {
     this.active = 0;
     this.groups = new Map();
     this.waiting = [];
+    this.sequence = 0;
     this.locks = new Map();
   }
 
   acquire({ signal, group, priority = priorityOf(), paths = [], write = false, task, reserve = 0 } = {}) {
     if (signal?.aborted) return Promise.reject(cancelled());
     return new Promise((resolve, reject) => {
-      const ticket = { group, priority, paths, write, task, reserve, resolve, reject, signal, at: Date.now() };
+      const ticket = { group, priority, paths, write, task, reserve, resolve, reject, signal, at: Date.now(), order: this.sequence++ };
       ticket.abort = () => {
         const i = this.waiting.indexOf(ticket);
         if (i >= 0) { this.waiting.splice(i, 1); reject(cancelled()); this.pump(); }
@@ -34,9 +35,9 @@ export class AdmissionQueue {
 
   pump() {
     const now = Date.now();
-    // Promote an old worker so a busy foreground cannot starve it. Array.sort is stable.
+    // Once aged, restore arrival order, not the priority order from the previous pump.
     const rank = (t) => now - t.at > 5000 ? -1 : t.priority;
-    this.waiting.sort((a, b) => rank(a) - rank(b));
+    this.waiting.sort((a, b) => rank(a) - rank(b) || a.order - b.order);
     const blocked = new Set();
     for (let i = 0; i < this.waiting.length && this.active < this.limit;) {
       const t = this.waiting[i];
@@ -84,10 +85,10 @@ export class AdmissionQueue {
 
 export const models = new AdmissionQueue(12, 8);
 const workers = new Map();
-export function scheduleWorker(depth, group, signal, work) {
+export function scheduleWorker(depth, group, signal, work, { background = false } = {}) {
   // A parent waiting on a child must not hold a slot in the child's pool.
   if (!workers.has(depth)) workers.set(depth, new AdmissionQueue(Math.min(8, Math.max(3, cpu)), 3));
-  return workers.get(depth).run({ group, signal, task: activeRun()?.task }, work);
+  return workers.get(depth).run({ group, signal, task: activeRun()?.task, priority: background ? 1 : 0 }, work);
 }
 
 const local = new AdmissionQueue(Math.max(6, Math.min(16, cpu * 2)), 6);

@@ -31,7 +31,11 @@ const cfg = { gatewayUrl, maxOutputTokens: 8192, maxRetries: 0, apiTimeout: 5000
 const request = (model, extra = {}) => ({ model, messages: [{ role: 'user', content: 'hello' }], ...extra });
 
 globalThis.fetch = async (url, init) => {
-  if (String(url) === `${gatewayUrl}/v1/models`) return json({ data: [{ id: astra.id, supported_reasoning_levels: ['high', 'xhigh', 'persistent'] }] });
+  if (String(url) === `${gatewayUrl}/v1/models`) return json({ data: [
+    { id: astra.id, supported_reasoning_levels: ['high', 'xhigh', 'persistent'] },
+    { id: 'gpt-6.3-astra-20261202', supported_reasoning_levels: ['high', 'persistent'] },
+    { id: 'gpt-6.3-astra-20261203', supported_reasoning_levels: ['medium', 'persistent'] },
+  ] });
   calls.push({ url: String(url), body: JSON.parse(init.body), headers: new Headers(init.headers) });
   assert.ok(replies.length, `unexpected fetch ${url}`);
   return replies.shift();
@@ -136,14 +140,131 @@ test('Responses SSE respects terminal items, refuses late replay downgrade and l
 test('persistent uses the right wire format and cannot fall back to legacy', async () => {
   mock(completed(), error(404, 'missing endpoint'));
   const result = await streamMessage(cfg, request(astra, { effort: 'persistent' }));
-  assert.equal(result.sentEffort, 'disabled');
-  assert.equal(calls[0].body.reasoning.effort, 'disabled');
+  assert.equal(result.sentEffort, 'xhigh');
+  assert.deepEqual(calls[0].body.reasoning, { effort: 'xhigh', summary: 'auto' });
+  assert.equal(result.selectedEffort, 'persistent');
+  assert.equal(result.effectiveEffort, null);
+  assert.ok(!calls[0].body.tools?.some(t => t.type === 'clock'));
   await assert.rejects(streamMessage(cfg, request(openai, { effort: 'persistent' })), { status: 404 });
   assert.equal(calls[1].body.reasoning.experimental.persistent.deadline, '24h');
   assert.equal(calls[1].body.tools.at(-1).type, 'clock');
   assert.equal(modelCapabilities(openai, cfg).nativeResponses, true);
   await assert.rejects(streamMessage(cfg, request({ ...astra, provider: 'compat' }, { effort: 'persistent' })), APIError);
   assert.equal(calls.length, 2);
+});
+
+test('gateway long tasks use only an advertised high effort and never send disabled', async () => {
+  const highOnly = { ...astra, id: 'gpt-6.3-astra-20261202' };
+  const insufficient = { ...astra, id: 'gpt-6.3-astra-20261203' };
+  mock(completed(), error(400, 'reasoning unsupported'));
+  const r = await streamMessage(cfg, request(highOnly, { effort: 'persistent' }));
+  assert.equal(r.sentEffort, 'high');
+  assert.equal(calls[0].body.reasoning.effort, 'high');
+  assert.equal(modelCapabilities(insufficient, cfg).persistent, false);
+  await assert.rejects(streamMessage(cfg, request(insufficient, { effort: 'persistent' })), APIError);
+  await assert.rejects(streamMessage(cfg, request(astra, { effort: 'persistent' })), { status: 400 });
+  assert.equal(calls.length, 2);
+});
+
+test('Astra reports what the server returned, including zero counts and differences at completion', async () => {
+  mock(sse({ type: 'response.created', response: { reasoning: { effort: 'xhigh' } } },
+    { type: 'response.completed', response: { model: 'reported-astra', reasoning: { effort: 'high' },
+      usage: { input_tokens: 31, input_tokens_details: { cached_tokens: 20 }, output_tokens: 6, output_tokens_details: { reasoning_tokens: 0 } } } }),
+    completed(), error(404, 'missing endpoint'));
+  const r = await streamMessage(cfg, request(astra, { effort: 'ultra', tools: [tool] }));
+  assert.equal(calls[0].body.parallel_tool_calls, true);
+  assert.equal(r.reportedModel, 'reported-astra');
+  assert.deepEqual([r.selectedEffort, r.sentEffort, r.effectiveEffort, r.fallbackReason], ['ultra', 'xhigh', 'high', 'upstream_effort']);
+  assert.equal(r.usage.reasoning_tokens, 0);
+  assert.deepEqual(r.reportedUsage, { inputTokens: 11, cacheReadTokens: 20, outputTokens: 6 });
+  const missing = await streamMessage(cfg, request(astra, { effort: 'high' }));
+  assert.equal(missing.reportedModel, null);
+  assert.equal(missing.effectiveEffort, null);
+  assert.equal(missing.usage.reasoning_tokens, null);
+  assert.deepEqual(missing.reportedUsage, { inputTokens: null, cacheReadTokens: null, outputTokens: null });
+  await assert.rejects(streamMessage(cfg, request(astra, { effort: 'persistent' })), { status: 404 });
+  assert.equal(calls.length, 3);
+  assert.equal(modelCapabilities(astra, cfg).persistent, true);
+});
+
+test('adaptive is session-only; actual calls escalate on repeated failures, reset on a new request, and respect fixed levels', async () => {
+  const { Agent } = await import('../src/core/agent.js');
+  const { effortChoices, effortMenu, shownEffort } = await import('../src/providers/choices.js');
+  const { loadConfig } = await import('../src/config.js');
+  const config = loadConfig({ cwd: dir, flags: { model: '7bit/gpt-6.3-astra', effort: 'adaptive' } });
+  const choices = await effortChoices(config, { cached: true });
+  assert.equal(shownEffort(config), 'adaptive');
+  assert.ok(effortMenu(choices, 'adaptive').find(o => o.current)?.description.includes('智能'));
+  assert.ok(!modelEffortLevels(astra, config).includes('adaptive'));
+  const agent = new Agent({ config, cwd: dir, model: () => config.model, systemPrompt: 'test', io: {},
+    tools: [{ name: 'Probe', input_schema: { type: 'object' }, call: async () => ({ isError: true, content: 'failed' }) }] });
+  const call = id => completed([{ type: 'function_call', name: 'Probe', call_id: id, arguments: '{}' }]);
+  const answer = () => completed([{ type: 'message', content: [{ type: 'output_text', text: 'OK' }] }],
+    { model: astra.id, usage: { input_tokens: 200, input_tokens_details: { cached_tokens: 140 }, output_tokens: 12,
+      output_tokens_details: { reasoning_tokens: 5 } } });
+  mock(call('a'), call('b'), answer(), answer(), answer(), answer());
+  await agent.run('看看这个项目');
+  assert.deepEqual(calls.map(c => c.body.reasoning.effort), ['high', 'high', 'xhigh']);
+  const m = agent.lastTransport;
+  assert.deepEqual([m.selected, m.sent, m.effective, m.reportedModel, m.inputTokens, m.cacheReadTokens, m.outputTokens, m.reasoning],
+    ['adaptive', 'xhigh', null, astra.id, 60, 140, 12, 5]);
+  await agent.run('再看看');
+  await agent.run('排查并发问题');
+  config.effortOverride = 'high';
+  await agent.run('排查死锁');
+  assert.deepEqual(calls.slice(3).map(c => c.body.reasoning.effort), ['high', 'xhigh', 'high']);
+  agent.resetConversation();
+  assert.equal(agent.lastTransport, null);
+});
+
+test('persistent turns share a stable system prefix and fixed choices are not overridden by Effort', async () => {
+  const { Agent } = await import('../src/core/agent.js');
+  const { TaskRun } = await import('../src/core/task-run.js');
+  const config = { ...cfg, model: astra, effort: 'persistent', compactWindow: () => 900000 };
+  const agent = new Agent({ config, cwd: dir, model: astra, systemPrompt: 'fixed', io: {}, tools: [
+    { name: 'Effort', input_schema: { type: 'object' } }, tool,
+  ] });
+  const reply = () => completed([{ type: 'message', content: [{ type: 'output_text', text: 'OK' }] }]);
+  mock(reply(), reply());
+  const later = Date.now() + 600000;
+  for (const deadline of [later, later + 60000]) {
+    await agent.run('work', { task: new TaskRun({ deadline, limit: 5 }) });
+    assert.ok(JSON.stringify(calls.at(-1).body.input.at(-1)).includes(new Date(deadline).toISOString()));
+  }
+  assert.equal(calls[0].body.instructions, calls[1].body.instructions);
+  assert.equal(calls[0].body.prompt_cache_key, calls[1].body.prompt_cache_key);
+  assert.equal(agent.lastTransport.selected, 'persistent');
+  config.effort = 'xhigh';
+  assert.equal(agent.toolMap.has('Effort'), false);
+  config.effort = null;
+  assert.equal(agent.toolMap.has('Effort'), true);
+});
+
+test('Astra saves large logs under pressure without mutating old history and adds a single review reminder', async () => {
+  const { Agent } = await import('../src/core/agent.js');
+  const { toolResultsDir } = await import('../src/core/session.js');
+  const { initialEffort, outputCap } = await import('../src/core/astra.js');
+  assert.equal(initialEffort([{ type: 'text', text: '翻译 hello' }]), 'medium');
+  assert.equal(initialEffort([{ type: 'text', text: '翻译 hello' }, { type: 'image' }]), 'high');
+  assert.equal(outputCap('Bash', 100000, 10000, 100000), 100000);
+  assert.equal(outputCap('Bash', 100000, 70000, 100000), 32000);
+  assert.equal(outputCap('Read', 100000, 90000, 100000), 100000);
+  const log = `start\n${'x'.repeat(20000)}\nlast diagnostic`;
+  const config = { ...cfg, model: astra, effort: 'xhigh', compactWindow: () => 100000, maxToolResultChars: 100000 };
+  const tools = ['Bash', 'Edit'].map(name => ({ name, editsFiles: name === 'Edit', input_schema: { type: 'object' },
+    call: async () => ({ content: name === 'Bash' ? log : 'edited' }) }));
+  const agent = new Agent({ config, cwd: dir, model: astra, systemPrompt: 'test', io: {}, tools });
+  agent.lastContextTokens = 90000;
+  const [first] = (await agent.runTools([{ name: 'Bash', id: 'log-1', input: {} }])).results;
+  assert.match(first.content, /persisted-output/);
+  assert.ok(first.content.includes('last diagnostic') && first.content.length < 5000);
+  assert.equal(fs.readFileSync(path.join(toolResultsDir(dir), 'log-1.txt'), 'utf8'), log);
+  const edit = id => completed([{ type: 'function_call', name: 'Edit', call_id: id, arguments: '{}' }]);
+  mock(edit('e1'), edit('e2'), completed([{ type: 'message', content: [{ type: 'output_text', text: 'OK' }] }]));
+  await agent.run('改一下');
+  assert.equal(calls.length, 3);
+  assert.equal((JSON.stringify(calls.at(-1).body.input).match(/Before reporting completion/g) || []).length, 1);
+  assert.equal(agent.messages[0].content[0].text, '改一下');
 });
 
 test('freeform and protocol downgrades are independent and scoped to the connection', async () => {

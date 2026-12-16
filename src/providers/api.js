@@ -102,7 +102,12 @@ export async function streamMessage(config, request, { signal, onEvent = () => {
         const result = await consume();
         const model = result.model || requested.id;
         const cost = bill(model, result.usage);
-        return { ...result, model, cost, cache: { ...result.cache, at: startedAt } };
+        // `model` can be a billing fallback. Don't present it as an upstream
+        // observation, especially after a model switch during a rate-limit pause.
+        return { ...result, model, cost, reportedModel: result.protocol === 'openai' ? null : result.model ?? null,
+          requestedModel: requested.id, requestedProvider: requested.provider || GATEWAY_PROVIDER,
+          selectedEffort: request.selectedEffort ?? (request.effort === undefined ? config.effort : request.effort) ?? 'auto',
+          cache: { ...result.cache, at: startedAt } };
       });
     } catch (raw) {
       if (raw instanceof TaskLimit) throw raw;

@@ -6,6 +6,8 @@ import path from 'node:path';
 import { streamMessage, contextTokens, isAbort, modelEffortLevels, modelCapabilities } from '../providers/api.js';
 import { loadGatewayModels } from '../providers/gateway.js';
 import { TaskRun, TaskLimit, activeRun, withRun } from './task-run.js';
+import { initialEffort, afterTools, outputCap, REVIEW_NOTE } from './astra.js';
+import { isAstra63 } from '../providers/model-routing.js';
 import { resources, scheduleTool } from './scheduler.js';
 import { UNKNOWN_RESULT } from './tool-journal.js';
 import { estimateTokens, messageTokens } from './context-meter.js';
@@ -45,9 +47,9 @@ function saveToolOutput(root, id, text) {
 export function persistLargeOutput(root, id, text) {
   const file = saveToolOutput(root, id, text);
   const kb = (text.length / 1024).toFixed(1);
-  const preview = text.slice(0, PREVIEW_CHARS);
-  if (!file) return `${text.slice(0, 20_000)}\n\n[Output truncated: ${kb}KB total; it could not be saved to a file.]`;
-  return `<persisted-output>\nOutput too large (${kb}KB). Full output saved to: ${file}\nUse Read with offset/limit, or Grep, on that file to see what you need.\n\nPreview (first ${PREVIEW_CHARS / 1000}KB):\n${preview}\n...\n</persisted-output>`;
+  const preview = `${text.slice(0, PREVIEW_CHARS)}\n...\n${text.slice(-PREVIEW_CHARS)}`;
+  if (!file) return text.length <= 20_000 ? text : `${text.slice(0, 10000)}\n...\n${text.slice(-10000)}\n\n[Output truncated: ${kb}KB total; it could not be saved to a file.]`;
+  return `<persisted-output>\nOutput too large (${kb}KB). Full output saved to: ${file}\nUse Read with offset/limit, or Grep, on that file to see what you need.\n\nPreview (start and end):\n${preview}\n</persisted-output>`;
 }
 
 // Coming back after a long pause, the prompt cache has expired and the next request writes the whole conversation
@@ -435,7 +437,8 @@ export class Agent {
   get model() { return this.modelFn(); }
   get activeTools() {
     const caps = modelCapabilities(this.model, this.config);
-    const mode = (caps.delegation && this.config.effort === 'ultra') || (caps.persistent && this.config.effort === 'persistent');
+    // Astra's explicit choices stay fixed. Only auto permits the model to request an effort override.
+    const mode = caps.delegation && !!this.config.effort && !this.config.effortBoost;
     return this.tools.filter((tool) => (tool.name !== 'ApplyPatch' || caps.nativeResponses) &&
       (tool.name !== 'Effort' || (!mode && modelEffortLevels(this.model, this.config).length)));
   }
@@ -525,6 +528,7 @@ export class Agent {
   }
 
   async streamAgentRequest(request, { signal, kind = 'turn', cacheBucket = 'main', cacheMessages = true, cacheOverride = null, compactionId = null, onEvent = () => {}, waitForRateLimit = true, afterPause = null, pauseControl = null } = {}) {
+    const started = performance.now();
     const handle = this.traceRequestStart({ kind, messages: request.messages, tools: request.tools, system: request.system, cacheBucket, cacheMessages, compactionId });
     // A bug in what shows or traces the stream must not fail the request: it had no HTTP status, so it was taken
     // for a network error and the request was sent (and billed) again, up to the retry limit, failing the same way
@@ -548,7 +552,15 @@ export class Agent {
         this.io.notice?.(why[res.fallbackReason] || res.fallbackReason, 'warn');
       }
       this.lastFallback = res.fallbackReason;
-      if (kind === 'turn') this.lastTransport = { model: request.model.id, provider: request.model.provider, protocol: res.protocol, sent: res.sentEffort, effective: res.effectiveEffort, fallback: res.fallbackReason, reasoning: res.usage?.reasoning_tokens };
+      if (kind === 'turn') {
+        const u = res.usage || {};
+        this.lastTransport = {
+          model: res.requestedModel, provider: res.requestedProvider, reportedModel: res.reportedModel,
+          protocol: res.protocol, selected: res.selectedEffort, sent: res.sentEffort, effective: res.effectiveEffort,
+          fallback: res.fallbackReason, reasoning: u.reasoning_tokens, durationMs: Math.round(performance.now() - started),
+          ...(res.reportedUsage ?? { inputTokens: u.input_tokens, cacheReadTokens: u.cache_read_input_tokens, outputTokens: u.output_tokens }),
+        };
+      }
       const observed = cacheOverride ? { ...res, cache: { ...res.cache, ...cacheOverride } } : res;
       const recorded = this.recordUsage(observed, kind === 'summary' ? kind : 'turn');
       this.trace?.requestEnd(handle, {
@@ -655,6 +667,9 @@ export class Agent {
   resetConversation() {
     this.notifications.length = 0;
     this.lastTask = null;
+    this.lastTransport = this.lastFallback = this.usageModel = null;
+    this.recoveredToolIds.clear();
+    this.heldTokens = 0;
     this.messages = [];
     this.todos = [];
     this.workState = null;
@@ -768,12 +783,26 @@ export class Agent {
   }
 
   async run(userContent, { signal, task } = {}) {
-    const owner = task || (this.isSubagent && activeRun()?.task) || TaskRun.start(this.config);
+    const saved = !this.isSubagent && !task && this.config.effort === 'persistent' && this.io.store?.pendingRun;
+    const prompt = toBlocks(userContent)[0];
+    const resume = saved && prompt?.type === 'text' && /^(?:继续(?:上次(?:的)?任务)?|恢复上次任务|continue|resume)[。.!！]?$/i.test(prompt.text.trim());
+    if (resume && (this.tasks?.running().some(t => t.owner?.id === saved.id) || this.notifications.some(n => n.owner?.id === saved.id))) {
+      throw new TaskLimit('原长任务仍有后台工作，完成后会自动返回结果。');
+    }
+    const owner = task || (this.isSubagent && activeRun()?.task) ||
+      (resume ? TaskRun.resume(saved, this.config) : TaskRun.start(this.config));
+    if (resume) {
+      this.addReminder('The user resumed an interrupted long task. Check current files and tool receipts before continuing. Prior background agents may be gone; do not replay operations with unknown effects or repeat external actions without confirmation.');
+      this.io.notice?.('已接续长任务，沿用上次的截止时间和已用预算。');
+    }
     const combined = signal ? AbortSignal.any([signal, owner.signal]) : owner.signal;
     return withRun(owner, this.depth, async () => {
       this.task = owner;
       try {
-        return await this.runTurn(userContent, combined);
+        const result = await this.runTurn(userContent, combined);
+        if (!this.isSubagent && this.io.store?.pendingRun?.id === owner.id &&
+            (owner.phase === 'completed' || result.rejected)) this.io.store.setPendingRun(null);
+        return result;
       } finally {
         if (!this.isSubagent && this.io.store?.drain) await this.io.store.flush();
         this.lastTask = owner;
@@ -796,10 +825,18 @@ export class Agent {
       await this.beforeTurn?.();
       this.endEffortBoost();
       this.noteUserTurn(userContent);
-      if (this.task.deadline) this.io.notice?.(`Persistent task · deadline ${new Date(this.task.deadline).toISOString()} · ~$${this.task.spent.toFixed(2)} of $${this.task.limit} (estimated, not a billing cap).`);
+      if (this.task.deadline) {
+        const deadline = new Date(this.task.deadline);
+        this.io.notice?.(`长任务 · 截止 ${deadline.toLocaleString('zh-CN')} · 预估已用 $${this.task.spent.toFixed(2)} / $${this.task.limit}（非硬性计费上限）`);
+        // A changing timestamp in the system prompt invalidates the entire cached history.
+        this.addReminder(`Current long task deadline: ${deadline.toISOString()}. The client enforces the deadline and estimated budget between steps.`);
+      }
     }
     this.clearAfterIdle();
     let content = toBlocks(userContent);
+    this.adaptive = !this.effort && this.config.effort === 'adaptive' && isAstra63(this.model.id)
+      ? { level: initialEffort(content), rounds: 0, failures: 0 } : null;
+    let reviewRequested = false;
     if (this.hooks?.has('UserPromptSubmit') && !this.isSubagent) {
       const prompt = content.filter((b) => b.type === 'text').map((b) => b.text).join('\n');
       const h = await this.hooks.run('UserPromptSubmit', { prompt }, { cwd: this.cwd, signal });
@@ -817,6 +854,11 @@ export class Agent {
       this.checkpoints.beginTurn({ label: prompt || '(background agent report)', messageIndex: this.messages.length, conversation: this.config.sessionId || null });
     }
     await this.pushMessage({ role: 'user', content });
+    // An old background report must not replace the foreground checkpoint.
+    if (!this.isSubagent && (this.io.store?.pendingRun?.id === this.task.id ||
+        content.some(b => b.type === 'image' || (b.type === 'text' && !PROGRAM_TEXT.test(b.text))))) {
+      this.io.store?.setPendingRun?.(this.task);
+    }
 
     let stopHookRounds = 0;
     let continuations = 0;
@@ -919,6 +961,15 @@ export class Agent {
         : toolUses.some((t) => t.name === 'AskUserQuestion') ? 'waiting_user' : 'waiting_tools');
       const outcome = await this.runTools(toolUses, signal);
       const resultContent = [...outcome.results];
+      if (!outcome.interrupted && !outcome.stop && isAstra63(this.model.id) && (!reviewRequested || this.adaptive)) {
+        const edited = toolUses.some((t, i) => !outcome.results[i]?.is_error && this.tools.some(tool => tool.name === t.name && tool.editsFiles));
+        if (this.adaptive) afterTools(this.adaptive, edited, outcome.results);
+        // Piggyback on the next tool response. No extra model calls or automatic shell commands.
+        if (!reviewRequested && !this.isSubagent && edited && modelCapabilities(this.model, this.config).nativeResponses) {
+          resultContent.push({ type: 'text', text: REVIEW_NOTE });
+          reviewRequested = true;
+        }
+      }
       // (stopped: what the user queued is not folded into the interrupted step, where no reply would follow; it stays
       // queued and goes as the next turn, which is what 立即发送 on the web console counts on)
       const queued = outcome.interrupted ? [] : toQueuedBlocks(this.io.takeQueued?.() || []);
@@ -1014,12 +1065,14 @@ export class Agent {
       let system = noteSystem(this.currentSystem());
       const selected = this.effort || this.config.effort;
       const caps = modelCapabilities(model, this.config);
+      const effort = selected === 'adaptive' ? (caps.delegation ? this.adaptive?.level || 'high' : null)
+        : this.isSubagent && (selected === 'ultra' || selected === 'persistent') ? 'xhigh' : this.effort;
       const ultra = !this.isSubagent && caps.delegation && selected === 'ultra';
       if (ultra) system += '\n\nDelegation mode: for substantial work, identify independent workstreams and launch them concurrently with Task when this improves the result. Give each a specific goal, required context, verification criteria and non-overlapping files. Keep shared decisions and integration here. Verify results before reporting completion. Handle simple or tightly coupled work directly.';
-      if (!this.isSubagent && caps.persistent && this.task?.deadline) system += `\n\nPersistent mode. Continue through failed checks, try alternate approaches and verify the requested outcome. Finish when verified or genuinely blocked; do not spend time for its own sake. Respect all permission boundaries. Task deadline: ${new Date(this.task.deadline).toISOString()}.`;
+      if (!this.isSubagent && caps.persistent && this.task?.deadline) system += '\n\nPersistent mode. Continue through failed checks, try alternate approaches and verify the requested outcome. Finish when verified or genuinely blocked; do not spend time for its own sake. Respect all permission boundaries.';
       return {
         tools: this.toolSchemas(), system, estimatedInput: this.contextEstimate,
-        effort: this.isSubagent && (selected === 'ultra' || selected === 'persistent') ? 'xhigh' : this.effort,
+        selectedEffort: selected || 'auto', effort,
       };
     };
     // The repair goes into the request only, done again (the same way) for every request: storing it in place of
@@ -1064,7 +1117,8 @@ export class Agent {
     } finally {
       if (this.pauseControl === pauseControl) this.pauseControl = null;
     }
-    this.lastContextTokens = contextTokens(res.usage);
+    this.lastContextTokens = res.reportedUsage?.inputTokens === null || res.usage?.input_tokens == null
+      ? this.contextEstimate + estimateTokens(res.message?.content || []) : contextTokens(res.usage);
     this.usageModel = request.model.id;
     this.tokensSinceUsage = 0;
     if (this.postCompactTokens === null) this.postCompactTokens = this.lastContextTokens;
@@ -1254,9 +1308,14 @@ export class Agent {
         if (extra && typeof content === 'string') content += `\n\n<system-reminder>PostToolUse hook:\n${extra}</system-reminder>`;
       }
       let largeOutputPersisted = false;
-      if (typeof content === 'string' && tool.name !== 'Read' && content.length > this.config.maxToolResultChars) {
+      let cap = this.config.maxToolResultChars;
+      if (typeof content === 'string' && content.length > 12000 && tool.name !== 'Read' &&
+          isAstra63(this.model.id) && modelCapabilities(this.model, this.config).nativeResponses) {
+        cap = outputCap(tool.name, cap, this.contextEstimate + this.heldTokens, this.config.compactWindow(this.model, this.compactWindow));
+      }
+      if (typeof content === 'string' && tool.name !== 'Read' && content.length > cap) {
         content = persistLargeOutput(this.projectRoot, tu.id, content);
-        largeOutputPersisted = true;
+        largeOutputPersisted = content.startsWith('<persisted-output>');
       }
       return finish({
         block: { type: 'tool_result', tool_use_id: tu.id, content, ...(result.isError ? { is_error: true } : {}) },

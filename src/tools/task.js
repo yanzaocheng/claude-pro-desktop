@@ -8,6 +8,7 @@ import { EFFORTS } from '../core/agents.js';
 // Wait for `promise`, at most `ms`, or until `signal` aborts. The timer is always cleared so a
 // finished wait never keeps the process alive.
 function waitFor(promise, ms, signal) {
+  signal?.throwIfAborted();
   let timer, onAbort;
   const limit = new Promise((resolve) => {
     timer = setTimeout(resolve, ms);
@@ -20,12 +21,39 @@ function waitFor(promise, ms, signal) {
   });
 }
 
+// Each caller can stop waiting independently. Last cancellation permits an immediate
+// retry, even if the old worker is still shutting down.
+function share(pending, key, signal, run) {
+  signal?.throwIfAborted();
+  let job = pending.get(key);
+  const forget = () => { if (pending.get(key) === job) pending.delete(key); };
+  if (!job) {
+    const ctrl = new AbortController();
+    job = { ctrl, waiters: 0 };
+    pending.set(key, job);
+    job.promise = Promise.resolve().then(() => {
+      ctrl.signal.throwIfAborted();
+      return run(ctrl.signal);
+    }).finally(forget);
+  }
+  job.waiters++;
+  const { promise, resolve, reject } = Promise.withResolvers();
+  const abort = () => {
+    if (--job.waiters === 0) { forget(); job.ctrl.abort(); }
+    reject(signal.reason);
+  };
+  signal?.addEventListener('abort', abort, { once: true });
+  job.promise.then(resolve, reject);
+  return promise.finally(() => signal?.removeEventListener('abort', abort));
+}
+
 // "fable-5-2" for claude-fable-5-2, as the footer names models.
 const shortModel = (id) => String(id || '').replace(/^claude-/, '');
 
 // `config`: to say which agents run on another model than the session's (those of the decision model, when the user
 // set one, see Config.agentModelSpec). The description is built at each request: it follows /model.
 export function makeTaskTool(agents, config = null) {
+  const inFlight = new WeakMap(); // TaskRun identity, never its resumable id
   // The model an agent runs on when it is not the session's, else null.
   const otherModel = (a) => {
     if (!config || !a.model) return null;
@@ -61,7 +89,7 @@ Usage notes:
 - When several independent tasks are worth delegating, start them in a single message with multiple tool uses so that they run concurrently. Do not split closely coupled work between agents: they do not see each other's work, and each one costs its own context and tokens
 - When the agent is done, it will return a single message back to you. The result returned by the agent is not visible to the user. To show the user the result, you should send a text message back to the user with a concise summary of the result.
 - Each agent invocation is stateless. Your prompt should contain a highly detailed task description for the agent to perform autonomously and you should specify exactly what information the agent should return back to you in its final and only message.
-- Once you have delegated a search or an investigation, do not also do it yourself: wait for the report, doing other work meanwhile. Never make up or predict the result of an agent that is still running; if the user asks before it is done, say that it is still running.
+- Delegate each independent goal once. Do not repeat the same search yourself or launch another agent to wait for it. Work on other tasks meanwhile. Never predict a running agent's result; if asked, say it is still running.
 - ${models} An agent may still use its own effort level when the task needs it. Use the agent's report to find your way, but before you build an answer or a change on one of its findings, check that finding yourself (read the lines it cites).
 - Clearly tell the agent whether you expect it to write code or just to do research (search, file reads, web fetches, etc.), since it is not aware of the user's intent
 - Set run_in_background: true to start the agent and continue working while it runs (e.g. a long investigation, or several independent jobs). You get a task id back immediately, and the agent's final report arrives automatically in a <task-notification> once it finishes; you do not need to poll. Use TaskOutput to check on or wait for it early, and TaskStop to cancel it. Do not start background agents that edit the same files at the same time.`;
@@ -89,24 +117,38 @@ Usage notes:
       }
       const effort = input.effort ? String(input.effort).toLowerCase() : undefined;
       if (effort && !EFFORTS.includes(effort)) return { isError: true, content: `Unknown effort '${input.effort}'. Use one of: ${EFFORTS.join(', ')}.` };
-      const choice = { effort };
+      ctx.signal?.throwIfAborted();
+      const { task: owner, cwd, spawnSubagent } = ctx;
+      owner?.check?.();
+      const depth = ctx.depth ?? ctx.agent?.depth ?? 0;
+      const { prompt, description } = input;
+      const cfg = ctx.config ?? config;
+      // A child must never join an ancestor waiting for it. Description is UI only.
+      const key = JSON.stringify([cfg?.owner, cfg?.sessionId, depth, cwd, def.name, prompt,
+        effort, effort || def.effort || cfg?.effort, cfg?.agentModelSpec?.(def)]);
+      if (owner && !inFlight.has(owner)) inFlight.set(owner, new Map());
+      const pending = inFlight.get(owner);
+      const launch = (parent, background = false) => {
+        const run = (signal) => spawnSubagent({ def, prompt, description, ctx: { ...parent, cwd, signal }, effort, background });
+        return pending ? share(pending, key, parent.signal ?? owner.signal, run) : run(parent.signal);
+      };
       if (input.run_in_background) {
         if (!ctx.tasks) return { isError: true, content: 'Background agents are not available here; run the task in the foreground.' };
         // Keep the goal but not the parent agent or its live display.
-        const base = { task: ctx.task, cwd: ctx.cwd, projectRoot: ctx.projectRoot, config: ctx.config, checkpoints: ctx.checkpoints, io: ctx.io, depth: ctx.agent?.depth ?? 0 };
+        const base = { task: owner, cwd, projectRoot: ctx.projectRoot, config: ctx.config, checkpoints: ctx.checkpoints, io: ctx.io, depth };
         const task = ctx.tasks.start({
-          owner: ctx.task,
-          description: input.description || def.name,
+          owner, key,
+          description: description || def.name,
           subagentType: def.name,
-          run: (signal) => ctx.spawnSubagent({ def, prompt: input.prompt, description: input.description, ctx: { ...base, signal }, ...choice }),
+          run: (signal) => launch({ ...base, signal }, true),
         });
         return {
-          content: `Started background agent ${task.id} (${def.name}): ${input.description}. Its final report will arrive in a <task-notification> when it finishes. Continue with other work; use TaskOutput with task_id "${task.id}" only if you need to wait for it.`,
+          content: `Background agent ${task.id} (${def.name}) is running: ${task.description}. Its final report will arrive in a <task-notification> when it finishes. Continue with other work; use TaskOutput with task_id "${task.id}" only if you need to wait for it.`,
           display: { summary: `Running in background (${task.id})` },
         };
       }
       const started = Date.now();
-      const { text, toolUses, tokens, model, cost } = await ctx.spawnSubagent({ def, prompt: input.prompt, description: input.description, ctx, ...choice });
+      const { text, toolUses, tokens, model, cost } = await launch(ctx);
       const secs = Math.round((Date.now() - started) / 100) / 10;
       const kTok = tokens >= 1000 ? `${(tokens / 1000).toFixed(1)}k` : String(tokens);
       // An agent of another model than the session's (the decision model): which one, and what the run cost.
@@ -145,7 +187,7 @@ export const TaskOutputTool = {
       if (ctx.signal?.aborted) throw Object.assign(new Error('aborted'), { name: 'AbortError' });
     }
     if (task.status === 'running') {
-      return { content: `<status>running</status>\nTask ${task.id} ("${task.description}") is still running after ${Math.round((Date.now() - task.started) / 1000)}s.`, display: { summary: 'Still running' } };
+      return { content: `<status>running</status>\nTask ${task.id} ("${task.description}") is still running after ${Math.round((Date.now() - task.started) / 1000)}s. Its report arrives automatically; do not poll. If blocked, wait with block: true and a longer timeout.`, display: { summary: 'Still running' } };
     }
     // The result is delivered here, so drop the pending notification for it.
     if (ctx.agent) ctx.agent.notifications = ctx.agent.notifications.filter((n) => n.taskId !== task.id);

@@ -13,21 +13,27 @@ export class BackgroundTasks {
   onDone(fn) { this.listeners.add(fn); return () => this.listeners.delete(fn); }
 
   // run(signal) -> Promise<{text, toolUses, tokens}>
-  start({ description, subagentType, run, owner }) {
+  start({ description, subagentType, run, owner, key }) {
+    if (owner && key) {
+      const existing = this.running().find((t) => t.owner === owner && t.key === key && !t.ctrl.signal.aborted);
+      if (existing) return existing;
+    }
     const id = `agent_${++this.counter}`;
     const ctrl = new AbortController();
     const signal = owner ? AbortSignal.any([ctrl.signal, owner.signal]) : ctrl.signal;
-    const task = { id, description, subagentType, owner, status: 'running', started: Date.now(), ended: null, result: null, error: null, ctrl };
+    const task = { id, description, subagentType, owner, key, status: 'running', started: Date.now(), ended: null, result: null, error: null, ctrl };
     task.promise = Promise.resolve()
       .then(() => { signal.throwIfAborted(); return run(signal); })
-      .then((result) => { task.status = 'completed'; task.result = result; })
+      .then((result) => { signal.throwIfAborted(); task.status = 'completed'; task.result = result; })
       .catch((err) => {
         task.status = signal.aborted ? 'killed' : 'failed';
         task.error = signal.aborted ? 'Stopped' : (err?.message || String(err));
       })
       .then(() => {
         task.ended = Date.now();
+        task.key = undefined; // don't keep prompts in TaskOutput history
         for (const fn of this.listeners) { try { fn(task); } catch { /* listener errors must not break others */ } }
+        task.owner = undefined; // notifications took their own reference to the ledger
         // Delivery has its own copy. Keep bounded TaskOutput history, not entire model responses.
         if (task.result) task.result = { ...task.result, text: taskResultText(task) };
         const done = this.list().filter((t) => t.ended != null).sort((a, b) => a.ended - b.ended);
