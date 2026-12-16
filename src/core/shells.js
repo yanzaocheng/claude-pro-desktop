@@ -258,12 +258,30 @@ async function killRecorded(rec) {
 
 // ---------------------------------------------------------------- the shells of this process
 
+// Background execution alone doesn't imply that the user wants a launcher.
+// Older records and tools without an explicit intent use the final command:
+// "build && start" launches a service, "start && run-tests" does not.
+function isProjectService({ projectService, command, description }) {
+  if (typeof projectService === 'boolean') return projectService;
+  const label = String(description || '');
+  if (/测试|验证|复测|回归|验收|临时|隔离|联调|冒烟|自检|排查|\b(?:tests?|testing|e2e|smoke|temporary|isolated|verify|validation)\b/i.test(label)) return false;
+  const last = String(command || '').trim().split(/&&|\|\||[;\n]/).map(s => s.trim()).filter(Boolean).at(-1) || '';
+  const cmd = last.replace(/^(?:env\s+)?(?:\w+=(?:"[^"]*"|'[^']*'|\S+)\s+)*/i, '');
+  if (!cmd || /\b(?:test|tests|e2e|vitest|jest|pytest|playwright|cypress|smoke|lint|typecheck)\b/i.test(cmd)) return false;
+  if (/^(?:npm|yarn|pnpm|bun)(?:\.cmd)?\s+(?:run\s+)?(?:dev|start|serve|preview|server)(?:[:-][\w-]+)?(?:\s|$)/i.test(cmd)) return true;
+  if (/^(?:npx\s+)?(?:vite(?!\s+build\b)|(?:next|nuxt)\s+(?:dev|start)|http-server|live-server|uvicorn|gunicorn|flask\s+run)(?:\s|$)/i.test(cmd)) return true;
+  if (/^(?:python[\d.]*\s+(?:-m\s+http\.server|manage\.py\s+runserver)|php\s+-S|dotnet\s+run)(?:\s|$)/i.test(cmd)) return true;
+  if (/^(?:node|tsx|ts-node|nodemon|python[\d.]*)\s+(?:\S+[\\/])?(?:server|api|server[\\/]index)\.(?:[cm]?[jt]s|py)(?:\s|$)/i.test(cmd)) return true;
+  if (/^(?:npm|yarn|pnpm|bun)\s+(?:run\s+)?(?:build|install|ci|add|release|ship)\b|^(?:curl|echo|printf|sleep|git|pip)\b/i.test(cmd)) return false;
+  return /(?:启动|重启|开启).*(?:服务|项目|前端|后端|网站|应用)|运行.*(?:服务|网站|应用)|\b(?:start|launch|run|restart)\b.*\b(?:server|service|frontend|backend)\b/i.test(label);
+}
+
 // A background command: started with its output into a file. Returns its id (bash_N).
 export function startShell(options) {
   return launchShell(options).id;
 }
 
-function launchShell({ shell, command, cwd, env, stdin, owner = null, sessionId = null, description = '' }) {
+function launchShell({ shell, command, cwd, env, stdin, owner = null, sessionId = null, description = '', projectService: intent }) {
   fs.mkdirSync(shellsDir(), { recursive: true });
   const uid = crypto.randomUUID();
   // (not 'a': on Windows that is append-only access, to which MSYS programs, bash's own echo included, cannot write;
@@ -281,6 +299,7 @@ function launchShell({ shell, command, cwd, env, stdin, owner = null, sessionId 
   }
   const rec = {
     uid, id: `bash_${++counter}`, owner, ownerPid: process.pid, sessionId, command, description: String(description || ''),
+    projectService: isProjectService({ projectService: intent, command, description }),
     hasStdin: typeof stdin === 'string' && stdin.length > 0, // never store or replay stdin (it can be a secret)
     cwd, startedAt: Date.now(), status: 'running', exitCode: null, endedAt: null, released: null, seen: Date.now(), readPos: 0,
     kind: shell.kind, winpid: isWin ? child.pid : null, pid: isWin ? null : child.pid, startKey: isWin ? null : startKey(child.pid),
@@ -305,9 +324,15 @@ function launchShell({ shell, command, cwd, env, stdin, owner = null, sessionId 
   });
   save(rec);
   learnMsysSoon(rec);
-  // the shells that ended stay listed, with what was not read of their output: the oldest go past MAX_ENDED
-  const ended = [...shells.values()].filter((s) => s.rec.status !== 'running' && s.rec.owner === owner).sort((a, b) => a.rec.startedAt - b.rec.startedAt);
-  for (const s of ended.slice(0, Math.max(0, ended.length - MAX_ENDED))) { shells.delete(s.rec.uid); removeFiles(s.rec.uid); }
+  // Unread tool output has its own bounded cache. A burst of tests should
+  // never evict a stopped project service from the user's list.
+  const ended = [...shells.values()].filter(s => s.rec.status !== 'running' && s.rec.owner === owner)
+    .sort((a, b) => b.rec.startedAt - a.rec.startedAt);
+  let services = 0, tasks = 0;
+  for (const { rec: r } of ended) {
+    const count = r.projectService && !r.replacedBy ? ++services : ++tasks;
+    if (count > MAX_ENDED) { shells.delete(r.uid); removeFiles(r.uid); }
+  }
   startHeartbeat();
   return rec;
 }
@@ -409,14 +434,28 @@ function summary(rec, detail = false) {
     ...(detail ? { command, cwd } : {}) };
 }
 
-export function managedShells(owner, sessionId) {
-  return [...shells.values()].filter(s => belongs(s.rec, owner, sessionId) && !s.rec.replacedBy)
-    .map(s => summary(current(s))).sort((a, b) => b.startedAt - a.startedAt);
+export function managedShells(owner, sessionId, { runningOnly = false } = {}) {
+  // The updater needs ALL active processes, including one-off builds. Only
+  // project services belong in the conversation's history, even while running.
+  const records = [...shells.values()].filter(s => belongs(s.rec, owner, sessionId) && !s.rec.replacedBy)
+    .map(current).sort((a, b) => b.startedAt - a.startedAt);
+  if (runningOnly) return records.filter(r => r.status === 'running').map(r => summary(r));
+  // A fresh Bash call can repeat an earlier launch without using the restart
+  // button. Keep each live instance and only the latest stopped launch otherwise.
+  const key = r => `${r.cwd}\0${r.command}`;
+  const services = records.filter(r => r.projectService);
+  const seen = new Set(services.filter(r => r.status === 'running').map(key));
+  return services.filter(r => {
+    if (r.status === 'running') return true;
+    if (seen.has(key(r))) return false;
+    seen.add(key(r));
+    return true;
+  }).map(r => summary(r));
 }
 
 export function hasShellHistory(owner, sessionId) {
   for (const { rec } of shells.values()) {
-    if (belongs(rec, owner, sessionId) && !rec.replacedBy && rec.status !== 'running') return true;
+    if (belongs(rec, owner, sessionId) && rec.projectService && !rec.replacedBy && rec.status !== 'running') return true;
   }
   return false;
 }
@@ -485,7 +524,7 @@ export async function controlShell(uid, owner, sessionId, action, config, stillC
     // Only replay the command the user inspected. No client-supplied command,
     // working directory, executable, PID or environment reaches spawnShell.
     const next = launchShell({ shell, command: rec.command, cwd: rec.cwd, description: rec.description,
-      env: childEnv(), owner, sessionId });
+      projectService: rec.projectService, env: childEnv(), owner, sessionId });
     rec.replacedBy = next.uid;
     if (shells.has(uid)) save(rec);
     return summary(next, true);
@@ -540,7 +579,7 @@ export function adoptShells({ owner = null, sessionId }) {
     if (!rec || rec.sessionId !== sessionId || shells.has(rec.uid)) continue;
     const held = !rec.released && rec.ownerPid && rec.ownerPid !== process.pid && processAlive(rec.ownerPid);
     if (held) { waiting++; continue; }
-    Object.assign(rec, { owner, ownerPid: process.pid, released: null, seen: Date.now() });
+    Object.assign(rec, { owner, ownerPid: process.pid, released: null, seen: Date.now(), projectService: isProjectService(rec) });
     refresh(rec);
     save(rec);
     shells.set(rec.uid, { rec, child: null });

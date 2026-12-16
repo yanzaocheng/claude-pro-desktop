@@ -16,11 +16,10 @@ function findSession(peerId) {
 
 const metadata = s => ({ peerId: s.peers.id, sessionTitle: s.sessionLabel() || s.peerLabel() });
 function list(session, runningOnly = false) {
-  const records = managedShells(session.owner, session.store.id);
-  const active = runningOnly ? records.filter(r => r.status === 'running') : records;
-  if (!active.length) return [];
+  const records = managedShells(session.owner, session.store.id, { runningOnly });
+  if (!records.length) return [];
   const meta = metadata(session);
-  return active.map(r => ({ ...r, ...meta }));
+  return records.map(r => ({ ...r, ...meta }));
 }
 
 export const shellRoutes = [

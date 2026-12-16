@@ -20,7 +20,7 @@ const shell = findShell({ env: {} });
 async function fixture(t, stdin) {
   const owner = randomUUID(), sessionId = randomUUID();
   const command = 'echo hello';
-  const id = startShell({ owner, sessionId, command, description: 'demo', cwd: dir, env: childEnv(), shell, stdin });
+  const id = startShell({ owner, sessionId, command, description: 'demo', cwd: dir, env: childEnv(), shell, stdin, projectService: true });
   t.after(() => endShells(owner));
   const list = () => managedShells(owner, sessionId);
   for (let i = 0; i < 100 && list()[0].status === 'running'; i++) await sleep(50);
@@ -28,6 +28,42 @@ async function fixture(t, stdin) {
   assert.equal(status, 'completed');
   return { id, uid, owner, sessionId, list, command };
 }
+
+test('old sessions list project servers, not build, test or throwaway processes', t => {
+  const owner = randomUUID(), sessionId = randomUUID();
+  fs.mkdirSync(shellsDir(), { recursive: true });
+  t.after(() => endShells(owner));
+  const records = [
+    ['npm run build', '构建正式版'],
+    ['npm run test', '复测导出时序修复并跑全部回归测试'],
+    ['python -m pytest && npm run lint', '执行完整 Python 自动测试与前端检查'],
+    ['npm install', '安装项目依赖'],
+    ['npm start', '在测试端口启动共享 HTTP 与 WebSocket 服务'],
+    ['npm run dev', '以隔离的内存数据库启动联调服务'],
+    ['node server.js', '启动临时服务验证功能'],
+    ['npm start', '启动服务', false],
+    ['npm start && npm test', '启动项目后执行检查'],
+    ['pnpm run dev --host', '上一次启动前端'],
+    ['cd F:/StarfallArena && npm run build && npm start', '构建正式版并在本机 5188 启动联机服务'],
+    ['PORT=5188 node server.js', '在后台启动本地 Node.js 服务'],
+    ['pnpm run dev --host', '开发环境'],
+    ['python -m http.server 8000', '预览'],
+    ['myapp listen', '后台 API', true],
+  ];
+  for (const [i, [command, description, projectService]] of records.entries()) {
+    const uid = randomUUID();
+    fs.writeFileSync(path.join(shellsDir(), `${uid}.json`), JSON.stringify({
+      uid, id: `bash_${i + 1}`, sessionId, command, description, cwd: dir, projectService,
+      status: 'killed', startedAt: i, released: Date.now(),
+    }));
+  }
+  assert.equal(adoptShells({ owner, sessionId }).adopted, records.length);
+  assert.deepEqual(managedShells(owner, sessionId).map(s => s.label), [
+    '后台 API', '预览', '开发环境', '在后台启动本地 Node.js 服务', '构建正式版并在本机 5188 启动联机服务',
+  ]);
+  assert.equal(hasShellHistory(owner, sessionId), true);
+  assert.equal(hasShellHistory(owner, 'unrelated'), false);
+});
 
 test('log viewers do not consume BashOutput and reads remain bounded after a log reset', async t => {
   const { uid, id, owner, sessionId } = await fixture(t);
@@ -57,7 +93,9 @@ test('a running command can print a UTF-8 prompt in chunks without a final newli
   const node = process.execPath.replaceAll('\\', '/');
   startShell({ owner, sessionId, shell, env: childEnv(), cwd: dir, command: `"${node}" -e "setTimeout(()=>{},15000)"` });
   t.after(() => endShells(owner));
-  const [{ uid }] = managedShells(owner, sessionId);
+  // Temporary work is still manageable when it blocks an update, not a project service.
+  assert.deepEqual(managedShells(owner, sessionId), []);
+  const [{ uid }] = managedShells(owner, sessionId, { runningOnly: true });
   const log = path.join(shellsDir(), `${uid}.log`);
   const utf8 = Buffer.from('就绪');
   fs.appendFileSync(log, utf8.subarray(0, 4));
@@ -70,6 +108,8 @@ test('a running command can print a UTF-8 prompt in chunks without a final newli
   assert.equal(second.offset, utf8.length);
   const stopped = await controlShell(uid, owner, sessionId, 'stop', {}, () => true);
   assert.equal(stopped.status, 'killed');
+  assert.equal(hasShellHistory(owner, sessionId), false);
+  assert.deepEqual(managedShells(owner, sessionId, { runningOnly: true }), []);
 });
 
 test('history survives handoff; stale requests and concurrent starts cannot run duplicates', async t => {

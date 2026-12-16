@@ -82,6 +82,7 @@ When you commit (the system prompt says when): run git status, git diff and git 
         timeout: { type: 'number', description: `Optional timeout in milliseconds (max ${config.bashMaxTimeout})` },
         description: { type: 'string', description: 'Clear, concise description of what this command does in 5-10 words, in active voice.' },
         run_in_background: { type: 'boolean', description: 'Set to true to run this command in the background. Use BashOutput to read the output later.' },
+        project_service: { type: 'boolean', description: 'For background commands: true only when launching a project service the user can restart later (e.g. a dev or game server). Set false for one-off builds, tests, installs, temporary servers and other work during a task.' },
         stdin: { type: 'string', description: 'Optional text to feed to the command on standard input' },
       },
       required: ['command'],
@@ -98,11 +99,12 @@ When you commit (the system prompt says when): run git status, git diff and git 
       if (input.run_in_background) {
         let id;
         try {
-          id = startShell({ shell, command, cwd, env: childEnv(), stdin: stdinText, owner: config.owner || null, sessionId: config.sessionId || null, description: input.description });
+          id = startShell({ shell, command, cwd, env: childEnv(), stdin: stdinText, owner: config.owner || null, sessionId: config.sessionId || null,
+            description: input.description, projectService: input.project_service });
         } catch (e) {
           return { isError: true, content: `Failed to start shell: ${e.message}` };
         }
-        return { content: `Command running in background with ID: ${id}`, display: { summary: `Running in background (${id})` } };
+        return { content: `Command running in background with ID: ${id}`, display: { summary: 'Running in background' } };
       }
 
       const timeout = Math.min(Math.max(1000, input.timeout || config.bashDefaultTimeout), config.bashMaxTimeout);

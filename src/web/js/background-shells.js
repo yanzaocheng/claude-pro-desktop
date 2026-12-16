@@ -27,7 +27,7 @@ export function openBackgroundShells(peerId, uid) {
   const all = peerId == null;
   let timer;
   const dialog = modal({
-    title: uid != null ? "后台命令" : all ? "管理后台命令" : "后台命令历史",
+    title: uid != null ? "后台命令" : all ? "管理后台命令" : "项目服务",
     onClose() {
       clearTimeout(timer);
       window.removeEventListener("hashchange", dialog.close);
@@ -46,7 +46,7 @@ export function openBackgroundShells(peerId, uid) {
   function showList() {
     clearTimeout(timer);
     body.innerHTML = `<div class="shell-list">
-      <div class="muted">${all ? "所有会话中正在运行的命令。停止后，请手动重试「重启更新」。" : "本会话每条命令最近一次的执行记录。"}</div>
+      <div class="muted">${all ? "所有会话中正在运行的命令。停止后，请手动重试「重启更新」。" : "本会话启动的项目服务。点击查看日志或重新启动。"}</div>
       <div class="shell-rows">正在读取…</div><div class="modal-error" role="status"></div>
     </div>`;
     const rows = $(".shell-rows", body), error = $(".modal-error", body);
@@ -61,8 +61,8 @@ export function openBackgroundShells(peerId, uid) {
         if (!rows.isConnected) return;
         error.textContent = "";
         const html = shells.map((s) => `<button type="button" data-peer-id="${esc(s.peerId)}" data-shell-uid="${esc(s.uid)}">
-          <span><strong>${esc(s.label)}</strong><span class="muted">${all ? `会话：${esc(s.sessionTitle || s.peerId)} · ` : ""}${esc(s.id)} · ${fmtTime(s.startedAt)}</span></span>
-          ${badge(s)}</button>`).join("") || (all ? "没有运行中的后台命令" : "暂无后台命令");
+          <span><strong>${esc(s.label)}</strong><span class="muted">${all ? `会话：${esc(s.sessionTitle || s.peerId)} · ` : ""}${fmtTime(s.startedAt)}</span></span>
+          ${badge(s)}</button>`).join("") || (all ? "没有运行中的后台命令" : "暂无项目服务");
         if (html !== shown) { rows.innerHTML = html; shown = html; }
       } catch (e) {
         if (!rows.isConnected) return;
@@ -105,7 +105,8 @@ export function openBackgroundShells(peerId, uid) {
         log.textContent = "";
         truncated.hidden = true;
       }
-      const html = `<div class="actions">${badge(s)}<strong class="mono">${esc(s.id)}</strong>
+      const html = `<strong class="shell-label">${esc(s.label)}</strong>
+      <div class="actions">${badge(s)}
         ${s.exitCode != null ? `<span>退出码 ${esc(s.exitCode)}</span>` : ""}
         ${actions(s).map((a) => `<button type="button" class="button small ${a === "stop" ? "danger" : "secondary"}" data-shell-action="${a}">${ACTION[a]}</button>`).join("")}
       </div>

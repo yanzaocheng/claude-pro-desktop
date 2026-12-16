@@ -256,13 +256,13 @@ export function liveView(peerId) {
     const key = JSON.stringify([list, status.hasShellHistory]);
     if (key === backgroundShown) return;
     backgroundShown = key;
-    const history = status.hasShellHistory ? '<button type="button" data-shell-history>后台命令历史</button>' : "";
+    const history = status.hasShellHistory ? '<button type="button" data-shell-history>项目服务</button>' : "";
     const open = $("details", background)?.open ?? true;
     background.innerHTML = list.length ? `<details class="side-card"${open ? " open" : ""}><summary><span class="pulse"></span>后台运行<span class="card-count">${list.length}</span>${history}${ICON.chevron}</summary><div class="card-list">${list.map((b) => {
         const agent = b.kind === "agent";
         const tip = b.command && b.command !== b.label ? b.command : b.label;
         const since = Number(b.since) > 0 ? Number(b.since) : 0;
-        const row = `<span class="bg-icon" title="${agent ? "后台 agent" : "后台命令"}">${agent ? ICON.agent : ICON.terminal}</span><span class="bg-label">${esc(b.label)}</span><span class="bg-id">${esc(b.id)}</span>${since ? `<span class="bg-time" data-since="${since}">${fmtDuration(Math.max(0, Date.now() - since))}</span>` : ""}`;
+        const row = `<span class="bg-icon" title="${agent ? "后台 agent" : "后台命令"}">${agent ? ICON.agent : ICON.terminal}</span><span class="bg-label">${esc(b.label)}</span>${agent ? `<span class="bg-id">${esc(b.id)}</span>` : ""}${since ? `<span class="bg-time" data-since="${since}">${fmtDuration(Math.max(0, Date.now() - since))}</span>` : ""}`;
         if (b.kind === "shell" && b.uid != null) return `<button type="button" class="bg-row" data-shell-uid="${esc(b.uid)}" title="${esc(tip)}">${row}</button>`;
         return `<div class="bg-row${agent ? " agent" : ""}" title="${esc(tip)}">${row}</div>`;
       }).join("")}</div></details>` : history;

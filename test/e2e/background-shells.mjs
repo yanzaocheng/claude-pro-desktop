@@ -42,6 +42,7 @@ function probe(html) {
 const html = '<img src="data:," onerror="window.shellLogExecuted=1">';
 fs.writeFileSync(path.join(project, 'shell-probe.cjs'), `(${probe})(${JSON.stringify(html)});`);
 const command = `"${process.execPath.replaceAll('\\', '/')}" shell-probe.cjs`;
+const serviceName = '启动本地 Node.js 服务';
 const ready = path.join(project, 'ready');
 const errors = [];
 let client, page, model, turn;
@@ -78,7 +79,8 @@ async function live(peer) {
 }
 
 async function ask(name, input) {
-  turn = { name, input, prompt: `Shell probe: ${name}`, done: `Finished ${name}.` };
+  const seq = model.prompts.length + 1;
+  turn = { name, input, prompt: `Shell probe ${seq}: ${name}`, done: `Finished ${name} ${seq}.` };
   const box = page.locator('#lcomp textarea');
   await box.fill(turn.prompt);
   await box.press('Enter');
@@ -136,8 +138,10 @@ async function running(peer, previous) {
   assert.deepEqual(global.shells.map(s => [s.peerId, s.uid]), [[peer, uid]]);
   const liveRow = page.locator(`#lbg .bg-row${row(uid)}`);
   await liveRow.waitFor();
+  assert.doesNotMatch(await liveRow.innerText(), /bash_\d+/);
   if (!previous) await liveRow.click();
-  await page.locator('.shell-detail').getByText(id, { exact: true }).waitFor();
+  await page.locator('.shell-detail').getByText(serviceName, { exact: true }).waitFor();
+  assert.doesNotMatch(await page.locator('.shell-detail .shell-info').innerText(), /bash_\d+/);
   await checkLog(line); // a restart/start must already have switched the open detail to this run
   if (previous) assert.ok(!(await log().textContent()).includes(previous.line));
   return { uid, id, line, pid };
@@ -170,6 +174,8 @@ async function history(peer, child) {
   await page.locator('[data-shell-history]').click();
   const { shells: list } = await api(shells(peer));
   assert.deepEqual(list.map(s => [s.uid, s.status]), [[child.uid, 'killed']]);
+  await page.locator('.shell-list').getByText(serviceName, { exact: true }).waitFor();
+  assert.doesNotMatch(await page.locator('.shell-list').innerText(), /bash_\d+|自动测试/);
   await page.locator(`.modal-back ${row(child.uid)}`).click();
   await button('start').waitFor();
   await checkLog(child.line);
@@ -192,7 +198,13 @@ try {
   await launch();
   const { peerId: a, sessionId } = await api('/api/live/new', { cwd: project });
   await live(a);
-  const result = await ask('Bash', { command, description: 'Run shell-probe in temporary workspace', run_in_background: true });
+  const check = await ask('Bash', { command: 'echo probe-test && exit 1', description: '执行完整 Python 自动测试与前端检查', run_in_background: true });
+  const testId = /\bbash_\d+\b/.exec(check)[0];
+  await until('temporary job did not finish', async () => !(await api('/api/background-shells')).shells.length);
+  assert.match(await ask('BashOutput', { bash_id: testId }), /probe-test/);
+  assert.equal(await page.locator('[data-shell-history]').count(), 0);
+  assert.deepEqual((await api(shells(a))).shells, []);
+  const result = await ask('Bash', { command, description: serviceName, run_in_background: true, project_service: true });
   const first = await running(a);
   assert.equal(/\bbash_\d+\b/.exec(result)?.[0], first.id);
   fs.writeFileSync(path.join(project, 'append'), '');
@@ -220,6 +232,7 @@ try {
   await page.locator('#updatePopover').getByText('还有后台命令在运行').waitFor();
   await page.locator('#updatePopover [data-manage-shells]').click();
   await page.locator(`.modal-back ${row(first.uid)}`).waitFor();
+  assert.doesNotMatch(await page.locator('.shell-list').innerText(), /bash_\d+/);
   await close();
 
   await live(a);
